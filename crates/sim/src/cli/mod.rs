@@ -39,6 +39,8 @@ pub enum CliMode {
     SviConfig(u16),
     /// `interface port-channel 1` on a switch.
     PortChannelConfig(u16),
+    /// `interface range fa0/1 - 4`: the ports are in [`IosShell::range`].
+    InterfaceRange,
 }
 
 /// Which command set a device understands.
@@ -62,6 +64,9 @@ pub struct IosShell {
     pub history: VecDeque<String>,
     #[serde(skip)]
     pub mode: CliMode,
+    /// Ports selected with `interface range`.
+    #[serde(skip)]
+    pub range: Vec<usize>,
 }
 
 impl IosShell {
@@ -71,6 +76,7 @@ impl IosShell {
             startup_config: None,
             history: VecDeque::new(),
             mode: CliMode::UserExec,
+            range: Vec::new(),
         }
     }
 }
@@ -119,6 +125,7 @@ pub trait IosDevice {
                 | CliMode::DhcpConfig(_)
                 | CliMode::SviConfig(_)
                 | CliMode::PortChannelConfig(_)
+                | CliMode::InterfaceRange
         )
     }
 }

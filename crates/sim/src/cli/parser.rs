@@ -98,6 +98,8 @@ pub enum Cmd {
     NoStandby,
     ShowStandby,
     ShowStandbyBrief,
+    /// `interface range fa0/1 - 4, fa0/6`.
+    InterfaceRange,
 }
 
 /// One token of a command pattern. The `&str`s are `?` help texts.
@@ -280,10 +282,13 @@ static GLOBAL_COMMON: &[Spec] = &[
     spec(Cmd::Hostname, &[Kw("hostname", "Set system's network name"), Word("This system's network name")]),
     spec(Cmd::NoHostname, &[NO, Kw("hostname", "Set system's network name")]),
     spec(Cmd::Interface, &[SELECT_IFACE, Iface]),
+    spec(Cmd::InterfaceRange, &[SELECT_IFACE, IFACE_RANGE, Line("Interfaces, e.g. fa0/1 - 4 , fa0/6")]),
     spec(Cmd::Exit, &[CONFIG_EXIT]),
     spec(Cmd::End, &[CONFIG_END]),
     spec(Cmd::Do, &[DO, Line("Exec Command")]),
 ];
+
+const IFACE_RANGE: Tok = Kw("range", "interface range command");
 
 const VLAN_ID: Tok = Num(1, 4094, "ISL VLAN IDs 1-1005");
 const IP_DHCP: [Tok; 2] = [Kw("ip", "Global IP configuration subcommands"), Kw("dhcp", "Configure DHCP server and relay parameters")];
@@ -465,6 +470,7 @@ static INTERFACE_COMMON: &[Spec] = &[
     ),
     spec(Cmd::NoDescription, &[NO, Kw("description", "Interface specific description")]),
     spec(Cmd::Interface, &[SELECT_IFACE, Iface]),
+    spec(Cmd::InterfaceRange, &[SELECT_IFACE, IFACE_RANGE, Line("Interfaces, e.g. fa0/1 - 4 , fa0/6")]),
     spec(Cmd::Exit, &[CONFIG_EXIT]),
     spec(Cmd::End, &[CONFIG_END]),
     spec(Cmd::Do, &[DO, Line("Exec Command")]),
@@ -476,12 +482,12 @@ pub fn specs_for(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
         (Router, CliMode::UserExec) => &[EXEC_COMMON, ROUTER_EXEC, STANDBY_EXEC],
         (Router, CliMode::PrivExec) => &[EXEC_COMMON, ROUTER_EXEC, STANDBY_EXEC, PRIV_ONLY, ROUTER_PRIV],
         (Router, CliMode::GlobalConfig) => &[GLOBAL_COMMON, ROUTER_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL],
-        (Router, CliMode::InterfaceConfig(_)) => &[ROUTER_INTERFACE, IP_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON],
+        (Router, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => &[ROUTER_INTERFACE, IP_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON],
         (Router, CliMode::DhcpConfig(_)) | (L3Switch, CliMode::DhcpConfig(_)) => &[DHCP_CONFIG],
         (Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC],
         (Switch, CliMode::PrivExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, PRIV_ONLY, SWITCH_PRIV],
         (Switch, CliMode::GlobalConfig) => &[GLOBAL_COMMON, SWITCH_GLOBAL, PORT_CHANNEL_GLOBAL],
-        (Switch | L3Switch, CliMode::InterfaceConfig(_)) => &[SWITCH_INTERFACE, CHANNEL_INTERFACE, INTERFACE_COMMON],
+        (Switch | L3Switch, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => &[SWITCH_INTERFACE, CHANNEL_INTERFACE, INTERFACE_COMMON],
         (Switch | L3Switch, CliMode::PortChannelConfig(_)) => &[SWITCH_INTERFACE, INTERFACE_COMMON],
         (Switch | L3Switch, CliMode::VlanConfig(_)) => &[VLAN_CONFIG],
         (L3Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, ROUTER_EXEC, STANDBY_EXEC],
@@ -812,7 +818,7 @@ mod tests {
         let parsed = parse(&specs, &tokenize("int fa 0/1"), "int fa 0/1", &ports).unwrap();
         assert_eq!(parsed.args, vec![Arg::Iface(0)]);
         let h = help(&specs, "interface ", &ports).unwrap();
-        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["FastEthernet", "GigabitEthernet", "port-channel"]);
+        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["FastEthernet", "GigabitEthernet", "port-channel", "range"]);
         // Routing commands don't exist on a switch.
         assert!(parse(&specs, &tokenize("ip route"), "ip route", &ports).is_err());
         let exec = specs_for(Platform::Switch, CliMode::UserExec);

@@ -116,7 +116,7 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
   `arp -a`, `arp -d`, `cls`, `help`. Ctrl+C로 실행 중인 ping/tracert를 멈춥니다(라우터 ping도 동일)
 - 케이블: 자동 / 스트레이트 / 크로스오버. 스위치↔라우터·PC는 스트레이트, 같은 종류끼리와 라우터↔PC는
   크로스오버여야 링크가 올라옵니다. 포트 점: 초록 = up, 빨강 = down, 주황 = 스패닝 트리가 차단
-- CLI: `enable`, `disable`, `configure terminal`, `hostname`, `interface`, `ip address`, `shutdown`,
+- CLI: `enable`, `disable`, `configure terminal`, `hostname`, `interface`, `interface range fa0/1 - 4 , fa0/6`(`g0/1-2`, `fa0/1 - fa0/4`도 됨, 프롬프트 `(config-if-range)#`), `ip address`, `shutdown`,
   `description`, `ip route`, `no ...`, `do ...`, `end`, `exit`, `ping`, `show ip interface brief`,
   `show ip route`, `show arp`, `show interfaces`, `show running-config`, `show startup-config`,
   `show version`, `write memory`, `copy running-config startup-config`, `clear arp-cache`.

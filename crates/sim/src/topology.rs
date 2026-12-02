@@ -1474,4 +1474,24 @@ mod tests {
         let out = ping_ok(&mut t, pc1, "192.168.20.11");
         assert!(out.contains("Lost = 0"), "{out}");
     }
+
+    #[test]
+    fn interface_range_configures_every_port() {
+        let mut t = Topology::new("test");
+        let s = t.add_device(DeviceKind::Switch, 0.0, 0.0);
+        type_lines(&mut t, s, &["en", "conf t", "int range fa0/1 - 4 , fa0/6", "switchport access vlan 20", "description users", "end"]);
+        let out = log(&t, s);
+        assert!(out.contains("Switch(config-if-range)#"), "{out}");
+        let sw = switch(&t, s);
+        let in_20: Vec<usize> = (0..sw.interfaces.len()).filter(|&p| sw.switchports[p].access_vlan == 20).collect();
+        assert_eq!(in_20, [0, 1, 2, 3, 5]);
+        assert_eq!(sw.interfaces[5].description.as_deref(), Some("users"));
+
+        type_lines(&mut t, s, &["conf t", "interface range g0/1-2", "channel-group 1 mode active", "end"]);
+        assert_eq!(switch(&t, s).channel_members(1).len(), 2);
+        type_lines(&mut t, s, &["conf t", "interface range GigabitEthernet0/1 - GigabitEthernet0/2", "shutdown", "end"]);
+        assert!(!switch(&t, s).interfaces[24].admin_up && !switch(&t, s).interfaces[25].admin_up);
+        type_lines(&mut t, s, &["conf t", "int range fa0/5 - 3"]);
+        assert!(log(&t, s).contains("% Invalid interface range"));
+    }
 }

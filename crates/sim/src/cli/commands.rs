@@ -16,6 +16,7 @@ pub fn prompt<D: IosDevice>(dev: &D) -> String {
         CliMode::InterfaceConfig(_) | CliMode::SviConfig(_) | CliMode::PortChannelConfig(_) => {
             format!("{h}(config-if)#")
         }
+        CliMode::InterfaceRange => format!("{h}(config-if-range)#"),
         CliMode::VlanConfig(_) => format!("{h}(config-vlan)#"),
         CliMode::DhcpConfig(_) => format!("{h}(dhcp-config)#"),
     }
@@ -109,6 +110,22 @@ fn execute<D: IosDevice>(dev: &mut D, line: &str, caret_base: usize, now: u64, a
 fn run<D: IosDevice>(dev: &mut D, parsed: Parsed, caret_base: usize, now: u64, actions: &mut Vec<Action>) {
     let Parsed { cmd, args } = parsed;
     let mode = dev.shell().mode;
+
+    // `interface range`: run an interface command once for every port.
+    if mode == CliMode::InterfaceRange && !matches!(cmd, Cmd::Exit | Cmd::End | Cmd::Interface | Cmd::InterfaceRange | Cmd::Do) {
+        let ports = dev.shell().range.clone();
+        for port in ports {
+            dev.shell_mut().mode = CliMode::InterfaceConfig(port);
+            run(dev, Parsed { cmd, args: args.clone() }, caret_base, now, actions);
+            if dev.shell().mode != CliMode::InterfaceConfig(port) {
+                // The command left interface mode; stop there.
+                return;
+            }
+        }
+        dev.shell_mut().mode = CliMode::InterfaceRange;
+        return;
+    }
+
     let say = |actions: &mut Vec<Action>, text: String| actions.push(Action::Console(text));
 
     match cmd {
@@ -124,7 +141,8 @@ fn run<D: IosDevice>(dev: &mut D, parsed: Parsed, caret_base: usize, now: u64, a
             | CliMode::VlanConfig(_)
             | CliMode::DhcpConfig(_)
             | CliMode::SviConfig(_)
-            | CliMode::PortChannelConfig(_) => dev.shell_mut().mode = CliMode::GlobalConfig,
+            | CliMode::PortChannelConfig(_)
+            | CliMode::InterfaceRange => dev.shell_mut().mode = CliMode::GlobalConfig,
         },
         Cmd::Logout => logout(dev, actions),
         Cmd::End => {
@@ -171,6 +189,13 @@ fn run<D: IosDevice>(dev: &mut D, parsed: Parsed, caret_base: usize, now: u64, a
             actions.push(Action::ConfigChanged);
         }
         Cmd::Interface => dev.shell_mut().mode = CliMode::InterfaceConfig(iface_arg(&args, 0)),
+        Cmd::InterfaceRange => match parse_range(dev.ports(), &line_arg(&args, 0)) {
+            Some(ports) => {
+                dev.shell_mut().range = ports;
+                dev.shell_mut().mode = CliMode::InterfaceRange;
+            }
+            None => say(actions, "% Invalid interface range\n".into()),
+        },
         Cmd::Do => {
             // Run an EXEC command without leaving configuration mode.
             let saved = dev.shell().mode;
@@ -196,6 +221,46 @@ fn run<D: IosDevice>(dev: &mut D, parsed: Parsed, caret_base: usize, now: u64, a
 
         _ => dev.run_own(cmd, &args, now, actions),
     }
+}
+
+/// Parses `fa0/1 - 4 , fa0/6`, `g0/1-2`, `fa0/1 - fa0/4`: a comma
+/// separated list of ports or ranges where the last number varies.
+/// Returns the ports in order, or `None` if any part is wrong.
+pub(crate) fn parse_range(ports: &[crate::interface::Interface], text: &str) -> Option<Vec<usize>> {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut out = Vec::new();
+    for item in compact.split(',') {
+        let (first, last) = match item.split_once('-') {
+            Some((a, b)) => (a, Some(b)),
+            None => (item, None),
+        };
+        let start = crate::interface::find_interface(ports, first).filter(|&i| !ports[i].is_subinterface())?;
+        let name = &ports[start].name;
+        let (base, from) = name.rsplit_once('/')?;
+        let from: u32 = from.parse().ok()?;
+        let to: u32 = match last {
+            None => from,
+            Some(b) if b.chars().all(|c| c.is_ascii_digit()) => b.parse().ok()?,
+            Some(b) => {
+                let end = crate::interface::find_interface(ports, b)?;
+                let (end_base, end_num) = ports[end].name.rsplit_once('/')?;
+                if end_base != base {
+                    return None;
+                }
+                end_num.parse().ok()?
+            }
+        };
+        if to < from {
+            return None;
+        }
+        for n in from..=to {
+            let port = ports.iter().position(|p| p.name == format!("{base}/{n}"))?;
+            if !out.contains(&port) {
+                out.push(port);
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 fn logout<D: IosDevice>(dev: &mut D, actions: &mut Vec<Action>) {

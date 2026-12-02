@@ -11,7 +11,8 @@ use crate::device::Action;
 use crate::interface::Interface;
 use crate::router::Router;
 use crate::switch::{
-    ChannelGroup, ChannelMode, PortMode, PortRole, PortState, StpMode, Switch, SwitchPort, BRIDGE_PRIORITY,
+    ChannelGroup, ChannelMode, PortMode, PortRole, PortState, StpMode, Switch, SwitchPort, DEFAULT_STP_PRIORITY,
+    ROOT_PRIMARY_PRIORITY, ROOT_SECONDARY_PRIORITY,
     DEFAULT_VLAN, FAST_PORT_COUNT, GIGABIT_PORT_COUNT, L3_SWITCH_MODEL, SWITCH_MODEL,
 };
 use std::fmt::Write;
@@ -49,7 +50,21 @@ impl IosDevice for Switch {
         match cmd {
             Cmd::ShowMacAddressTable => say(actions, self.show_mac_address_table(now)),
             Cmd::ClearMacAddressTable => self.rt.mac_table.clear(),
-            Cmd::ShowSpanningTree => say(actions, self.show_spanning_tree(now)),
+            Cmd::ShowSpanningTree => say(actions, self.show_spanning_tree(now, None)),
+            Cmd::ShowSpanningTreeVlan => {
+                let vlan = num_arg(args, 0) as u16;
+                let text = self.show_spanning_tree(now, Some(vlan));
+                if text.is_empty() {
+                    say(actions, format!("Spanning tree instance(s) for vlan {vlan} does not exist.\n"));
+                } else {
+                    say(actions, text);
+                }
+            }
+            Cmd::SpanningTreeVlanPriority
+            | Cmd::NoSpanningTreeVlanPriority
+            | Cmd::SpanningTreeVlanRootPrimary
+            | Cmd::SpanningTreeVlanRootSecondary
+            | Cmd::NoSpanningTreeVlanRoot => self.run_spanning_tree_vlan(cmd, args, actions),
             Cmd::ShowVlanBrief => say(actions, self.show_vlan_brief()),
             Cmd::ShowInterfacesTrunk => say(actions, self.show_interfaces_trunk()),
             Cmd::ShowEtherchannelSummary => say(actions, self.show_etherchannel_summary()),
@@ -91,6 +106,12 @@ impl IosDevice for Switch {
             | Cmd::SwitchportTrunkNativeVlan
             | Cmd::NoSwitchportTrunkNativeVlan => {
                 let vlan = num_arg(args, 0) as u16;
+                if let CliMode::InterfaceConfig(port) = mode {
+                    if self.switchports[port].routed {
+                        say(actions, format!("% {} is a routed port: enter 'switchport' first\n", self.interfaces[port].name));
+                        return;
+                    }
+                }
                 if cmd == Cmd::SwitchportAccessVlan && self.ensure_vlan(vlan) {
                     say(actions, format!("% Access VLAN does not exist. Creating vlan {vlan}\n"));
                 }
@@ -177,6 +198,17 @@ impl IosDevice for Switch {
                 }
             }
             Cmd::ShowIpInterfaceBrief => say(actions, self.show_ip_interface_brief()),
+            Cmd::NoSwitchport | Cmd::Switchport => {
+                let CliMode::InterfaceConfig(port) = mode else { return };
+                if cmd == Cmd::NoSwitchport && self.switchports[port].channel.is_some() {
+                    say(actions, "% Command rejected: the port is in a channel-group; remove it first\n".into());
+                    return;
+                }
+                if self.switchports[port].routed != (cmd == Cmd::NoSwitchport) {
+                    self.set_routed(port, cmd == Cmd::NoSwitchport);
+                    actions.push(Action::ConfigChanged);
+                }
+            }
             Cmd::IpAddress
             | Cmd::NoIpAddress
             | Cmd::IpAccessGroupIn
@@ -187,15 +219,25 @@ impl IosDevice for Switch {
             | Cmd::StandbyPriority
             | Cmd::StandbyPreempt
             | Cmd::NoStandbyPreempt
-            | Cmd::NoStandby => {
-                let CliMode::SviConfig(vlan) = mode else { return };
-                let Some(svi) = self.svi(vlan) else { return };
-                self.delegate(cmd, args, CliMode::InterfaceConfig(svi), now, actions);
-            }
-            Cmd::IpOspfCost | Cmd::NoIpOspfCost | Cmd::IpOspfPriority | Cmd::NoIpOspfPriority => {
-                let CliMode::SviConfig(vlan) = mode else { return };
-                let Some(svi) = self.svi(vlan) else { return };
-                self.delegate(cmd, args, CliMode::InterfaceConfig(svi), now, actions);
+            | Cmd::NoStandby
+            | Cmd::IpOspfCost
+            | Cmd::NoIpOspfCost
+            | Cmd::IpOspfPriority
+            | Cmd::NoIpOspfPriority => {
+                // On an SVI or a routed port the command runs in the engine.
+                let target = match mode {
+                    CliMode::SviConfig(vlan) => self.svi(vlan),
+                    CliMode::InterfaceConfig(port) => match self.routed_iface(port) {
+                        Some(index) => Some(index),
+                        None => {
+                            say(actions, "% IP addresses may not be configured on L2 links (use 'no switchport' first).\n".into());
+                            return;
+                        }
+                    },
+                    _ => None,
+                };
+                let Some(index) = target else { return };
+                self.delegate(cmd, args, CliMode::InterfaceConfig(index), now, actions);
             }
             Cmd::DhcpNetwork | Cmd::DhcpDefaultRouter | Cmd::DhcpDnsServer => {
                 self.delegate(cmd, args, mode, now, actions)
@@ -212,6 +254,13 @@ impl IosDevice for Switch {
 
     fn config_iface_lines(&self, port: usize, out: &mut String) {
         let sp = &self.switchports[port];
+        if sp.routed {
+            out.push_str(" no switchport\n");
+            if let (Some(engine), Some(index)) = (self.l3.as_ref(), self.routed_iface(port)) {
+                engine_iface_lines(engine, index, out);
+            }
+            return;
+        }
         if sp.access_vlan != DEFAULT_VLAN {
             let _ = writeln!(out, " switchport access vlan {}", sp.access_vlan);
         }
@@ -248,20 +297,12 @@ impl IosDevice for Switch {
             out.push_str("!\n");
         }
         let Some(engine) = self.l3.as_ref() else { return };
-        for svi in &engine.interfaces {
+        for (index, svi) in engine.interfaces.iter().enumerate().filter(|(_, i)| i.dot1q.is_some()) {
             let _ = writeln!(out, "interface {}", svi.name);
             if let Some(d) = &svi.description {
                 let _ = writeln!(out, " description {d}");
             }
-            match svi.addr {
-                Some(a) => {
-                    let _ = writeln!(out, " ip address {} {}", a.ip, a.mask);
-                }
-                None => out.push_str(" no ip address\n"),
-            }
-            engine.acl_iface_config_lines(&svi.name, out);
-            engine.ospf_iface_config_lines(&svi.name, out);
-            engine.hsrp_config_lines(&svi.name, out);
+            engine_iface_lines(engine, index, out);
             if !svi.admin_up {
                 out.push_str(" shutdown\n");
             }
@@ -279,7 +320,9 @@ impl IosDevice for Switch {
             StpMode::Pvst => out.push_str("spanning-tree mode pvst\n"),
             StpMode::RapidPvst => out.push_str("spanning-tree mode rapid-pvst\n"),
         }
-        out.push_str("spanning-tree extend system-id\n!\n");
+        out.push_str("spanning-tree extend system-id\n");
+        self.stp_priority_lines(out);
+        out.push_str("!\n");
         for (id, name) in self.vlans.iter().filter(|(id, _)| **id != DEFAULT_VLAN) {
             let _ = writeln!(out, "vlan {id}");
             if *name != crate::switch::default_vlan_name(*id) {
@@ -335,6 +378,10 @@ impl Switch {
 
     /// `channel-group N mode active|passive|on` on a port.
     fn configure_channel_group(&mut self, port: usize, group: u16, wanted: ChannelMode, actions: &mut Vec<Action>) {
+        if self.switchports[port].routed {
+            actions.push(Action::Console("% Command rejected: a routed port cannot join a channel-group\n".into()));
+            return;
+        }
         let others: Vec<ChannelMode> = self
             .channel_members(group)
             .into_iter()
@@ -501,11 +548,15 @@ impl Switch {
             let up = !self.bundled_ports(po.id).is_empty();
             row(&mut out, &format!("Port-channel{}", po.id), "unassigned".into(), "unset", true, up);
         }
-        for ifc in &self.interfaces {
-            row(&mut out, &ifc.name, "unassigned".into(), "unset", ifc.admin_up, ifc.oper_up);
+        for (port, ifc) in self.interfaces.iter().enumerate() {
+            let routed_addr = self.routed_iface(port).and_then(|i| self.l3.as_ref()?.interfaces[i].addr);
+            match routed_addr {
+                Some(a) => row(&mut out, &ifc.name, a.ip.to_string(), "manual", ifc.admin_up, ifc.oper_up),
+                None => row(&mut out, &ifc.name, "unassigned".into(), "unset", ifc.admin_up, ifc.oper_up),
+            }
         }
         if let Some(engine) = self.l3.as_ref() {
-            for svi in &engine.interfaces {
+            for svi in engine.interfaces.iter().filter(|i| i.dot1q.is_some()) {
                 let (ip, method) = match svi.addr {
                     Some(a) => (a.ip.to_string(), "manual"),
                     None => ("unassigned".to_string(), "unset"),
@@ -537,7 +588,10 @@ impl Switch {
         );
         for (id, name) in &self.vlans {
             let ports: Vec<String> = (0..self.interfaces.len())
-                .filter(|&p| self.switchports[p].mode == PortMode::Access && self.switchports[p].access_vlan == *id)
+                .filter(|&p| {
+                    let sp = &self.switchports[p];
+                    !sp.routed && sp.mode == PortMode::Access && sp.access_vlan == *id
+                })
                 .map(|p| self.interfaces[p].short_name())
                 .collect();
             // IOS wraps the port list every few entries.
@@ -554,7 +608,7 @@ impl Switch {
     fn show_interfaces_trunk(&self) -> String {
         // A bundle is listed once, as its port channel.
         let trunks: Vec<usize> = (0..self.interfaces.len())
-            .filter(|&p| self.switchports[p].mode == PortMode::Trunk && self.logical(p) == p)
+            .filter(|&p| !self.switchports[p].routed && self.switchports[p].mode == PortMode::Trunk && self.logical(p) == p)
             .collect();
         if trunks.is_empty() {
             return String::new();
@@ -583,22 +637,92 @@ impl Switch {
         }
         out.push_str("\nPort        Vlans in spanning tree forwarding state and not pruned\n");
         for &p in &trunks {
-            let forwarding = if self.interfaces[p].forwarding() { all_vlans.join(",") } else { "none".into() };
+            let open: Vec<String> =
+                self.vlans.keys().filter(|&&v| self.port_forwards(p, v)).map(u16::to_string).collect();
+            let forwarding = if open.is_empty() { "none".into() } else { open.join(",") };
             let _ = writeln!(out, "{:<12}{forwarding}", self.logical_name(p));
         }
         out
     }
 
-    /// One tree is computed for all VLANs (like a common spanning tree), but
-    /// it is listed per VLAN the way PVST shows it.
-    fn show_spanning_tree(&self, now: u64) -> String {
-        let stp = &self.rt.stp;
+    /// `spanning-tree vlan <list> priority|root ...` and their `no` forms.
+    fn run_spanning_tree_vlan(&mut self, cmd: Cmd, args: &[Arg], actions: &mut Vec<Action>) {
+        let say = |actions: &mut Vec<Action>, text: String| actions.push(Action::Console(text));
+        let Some(vlans) = parse_vlan_list(&word_arg(args, 0)) else {
+            say(actions, "% Invalid VLAN list. Use for example 1,3-5,7\n".into());
+            return;
+        };
+        for vlan in vlans {
+            let priority = match cmd {
+                Cmd::SpanningTreeVlanPriority => {
+                    let wanted = num_arg(args, 1) as u16;
+                    if wanted % 4096 != 0 {
+                        say(
+                            actions,
+                            "% Bridge Priority must be in increments of 4096.\n% Allowed values are:\n  \
+                             0     4096  8192  12288 16384 20480 24576 28672\n  \
+                             32768 36864 40960 45056 49152 53248 57344 61440\n"
+                                .into(),
+                        );
+                        return;
+                    }
+                    wanted
+                }
+                Cmd::SpanningTreeVlanRootSecondary => ROOT_SECONDARY_PRIORITY,
+                Cmd::SpanningTreeVlanRootPrimary => match self.priority_to_become_root(vlan) {
+                    Some(p) => p,
+                    None => {
+                        say(actions, format!("% Failed to make the bridge root for vlan {vlan}: another bridge already has priority 0\n"));
+                        continue;
+                    }
+                },
+                _ => DEFAULT_STP_PRIORITY,
+            };
+            self.set_stp_priority(vlan, priority);
+        }
+        actions.push(Action::ConfigChanged);
+    }
+
+    /// Priority that makes this bridge the root of a VLAN: 24576, or 4096
+    /// below the current root's if that one is already lower.
+    fn priority_to_become_root(&self, vlan: u16) -> Option<u16> {
+        let mine = self.stp_priority(vlan);
+        let Some(state) = self.rt.stp.get(&vlan) else { return Some(ROOT_PRIMARY_PRIORITY.min(mine)) };
+        if state.root == self.bridge_mac {
+            return Some(mine.min(ROOT_PRIMARY_PRIORITY));
+        }
+        let root_base = state.root_priority.saturating_sub(vlan);
+        if root_base > ROOT_PRIMARY_PRIORITY {
+            Some(ROOT_PRIMARY_PRIORITY)
+        } else {
+            root_base.checked_sub(4096)
+        }
+    }
+
+    /// `spanning-tree vlan ... priority ...` lines of the running config;
+    /// VLANs with the same priority share a line.
+    fn stp_priority_lines(&self, out: &mut String) {
+        let mut priorities: Vec<u16> = self.stp_priorities.iter().map(|(_, p)| *p).collect();
+        priorities.sort_unstable();
+        priorities.dedup();
+        for priority in priorities {
+            let vlans: Vec<String> =
+                self.stp_priorities.iter().filter(|(_, p)| *p == priority).map(|(v, _)| v.to_string()).collect();
+            let _ = writeln!(out, "spanning-tree vlan {} priority {priority}", vlans.join(","));
+        }
+    }
+
+    /// `show spanning-tree [vlan N]`: one tree per VLAN (PVST+).
+    fn show_spanning_tree(&self, now: u64, only: Option<u16>) -> String {
         let protocol = match self.stp_mode {
             StpMode::Pvst => "ieee",
             StpMode::RapidPvst => "rstp",
         };
         let mut out = String::new();
-        for &vlan in self.vlans.keys() {
+        for (&vlan, stp) in &self.rt.stp {
+            if only.is_some_and(|v| v != vlan) {
+                continue;
+            }
             let ports: Vec<usize> = stp
                 .roles
                 .iter()
@@ -609,9 +733,8 @@ impl Switch {
             if ports.is_empty() {
                 continue;
             }
-            let priority = BRIDGE_PRIORITY - 1 + vlan;
             let _ = writeln!(out, "VLAN{vlan:04}\n  Spanning tree enabled protocol {protocol}");
-            let _ = writeln!(out, "  Root ID    Priority    {priority}");
+            let _ = writeln!(out, "  Root ID    Priority    {}", stp.root_priority);
             let _ = writeln!(out, "             Address     {}", stp.root);
             match stp.root_port {
                 None => out.push_str("             This bridge is the root\n"),
@@ -625,7 +748,12 @@ impl Switch {
                 }
             }
             out.push_str("             Hello Time  2 sec  Max Age 20 sec  Forward Delay 15 sec\n\n");
-            let _ = writeln!(out, "  Bridge ID  Priority    {priority}  (priority 32768 sys-id-ext {vlan})");
+            let _ = writeln!(
+                out,
+                "  Bridge ID  Priority    {}  (priority {} sys-id-ext {vlan})",
+                self.bridge_priority(vlan),
+                self.stp_priority(vlan)
+            );
             let _ = writeln!(out, "             Address     {}", self.bridge_mac);
             out.push_str("             Hello Time  2 sec  Max Age 20 sec  Forward Delay 15 sec\n\n");
             out.push_str("Interface        Role Sts Cost      Prio.Nbr Type\n");
@@ -636,7 +764,7 @@ impl Switch {
                     Some(PortRole::Designated) => "Desg",
                     _ => "Altn",
                 };
-                let state = match self.port_state(p, now) {
+                let state = match self.port_state(p, vlan, now) {
                     PortState::Blocking => "BLK",
                     PortState::Listening => "LIS",
                     PortState::Learning => "LRN",
@@ -649,4 +777,38 @@ impl Switch {
         }
         out
     }
+}
+
+/// `10`, `1,3-5,7`: a list of VLAN ids.
+fn parse_vlan_list(text: &str) -> Option<Vec<u16>> {
+    let mut vlans = Vec::new();
+    for part in text.split(',') {
+        let (low, high) = match part.split_once('-') {
+            Some((a, b)) => (a.parse::<u16>().ok()?, b.parse::<u16>().ok()?),
+            None => {
+                let v = part.parse::<u16>().ok()?;
+                (v, v)
+            }
+        };
+        if low == 0 || high > 4094 || low > high {
+            return None;
+        }
+        vlans.extend(low..=high);
+    }
+    (!vlans.is_empty()).then_some(vlans)
+}
+
+/// Address, access list, OSPF and HSRP lines of an engine interface (an
+/// SVI or a routed port) in `show running-config`.
+fn engine_iface_lines(engine: &Router, index: usize, out: &mut String) {
+    let ifc = &engine.interfaces[index];
+    match ifc.addr {
+        Some(a) => {
+            let _ = writeln!(out, " ip address {} {}", a.ip, a.mask);
+        }
+        None => out.push_str(" no ip address\n"),
+    }
+    engine.acl_iface_config_lines(&ifc.name, out);
+    engine.ospf_iface_config_lines(&ifc.name, out);
+    engine.hsrp_config_lines(&ifc.name, out);
 }

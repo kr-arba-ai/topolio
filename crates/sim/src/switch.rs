@@ -51,8 +51,12 @@ pub const FORWARD_DELAY_MS: u64 = 15_000;
 /// How long a topology change is announced (two hello times).
 pub const TC_WHILE_MS: u64 = 2 * HELLO_MS;
 pub const DEFAULT_VLAN: u16 = 1;
-/// Spanning tree priority of every switch: default 32768 plus the VLAN id.
-pub const BRIDGE_PRIORITY: u16 = 32769;
+/// Default spanning tree priority of a switch; the VLAN id is added to it
+/// (extended system id), so VLAN 10 advertises 32778.
+pub const DEFAULT_STP_PRIORITY: u16 = 32768;
+/// `spanning-tree vlan N root primary|secondary` set these priorities.
+pub const ROOT_PRIMARY_PRIORITY: u16 = 24576;
+pub const ROOT_SECONDARY_PRIORITY: u16 = 28672;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -103,6 +107,10 @@ pub struct SwitchPort {
     /// EtherChannel membership.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<ChannelGroup>,
+    /// `no switchport` on a layer 3 switch: the port is a routed port with
+    /// its own IP address (an interface of the routing engine).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub routed: bool,
     /// `switchport port-security ...` (see `portsec.rs`).
     #[serde(default, skip_serializing_if = "crate::portsec::PortSecurity::is_default")]
     pub security: crate::portsec::PortSecurity,
@@ -115,6 +123,7 @@ impl Default for SwitchPort {
             access_vlan: DEFAULT_VLAN,
             native_vlan: DEFAULT_VLAN,
             channel: None,
+            routed: false,
             security: Default::default(),
         }
     }
@@ -149,6 +158,9 @@ impl SwitchPort {
     }
 
     pub fn carries(&self, vlan: u16) -> bool {
+        if self.routed {
+            return false;
+        }
         match self.mode {
             PortMode::Access => self.access_vlan == vlan,
             PortMode::Trunk => true,
@@ -190,10 +202,11 @@ pub enum PortRole {
     Alternate,
 }
 
-/// This switch's view of the spanning tree.
+/// This switch's view of the spanning tree of one VLAN.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StpState {
-    /// Bridge address of the root bridge.
+    /// Priority (with the VLAN id added) and address of the root bridge.
+    pub root_priority: u16,
     pub root: MacAddr,
     pub root_cost: u32,
     pub root_port: Option<usize>,
@@ -205,10 +218,14 @@ pub struct StpState {
 pub struct SwitchRuntime {
     /// Learned addresses per (VLAN, MAC).
     pub mac_table: BTreeMap<(u16, MacAddr), MacEntry>,
-    pub stp: StpState,
-    /// Classic STP: ports on their way to forwarding (listening, then
-    /// learning) and when they get there.
-    pub forward_at: BTreeMap<usize, u64>,
+    /// One spanning tree per VLAN (PVST+).
+    pub stp: BTreeMap<u16, StpState>,
+    /// (port, VLAN) pairs spanning tree blocks (alternate ports, and ports
+    /// still listening or learning).
+    pub blocked: BTreeSet<(usize, u16)>,
+    /// Classic STP: (port, VLAN) pairs on their way to forwarding
+    /// (listening, then learning) and when they get there.
+    pub forward_at: BTreeMap<(usize, u16), u64>,
     /// No MAC learning before this time (a topology change is going on).
     pub learn_after_ms: u64,
     /// LACP partner heard on each port.
@@ -244,6 +261,9 @@ pub struct Switch {
     pub vlans: BTreeMap<u16, String>,
     #[serde(default)]
     pub stp_mode: StpMode,
+    /// `spanning-tree vlan N priority X`; VLANs not listed use 32768.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stp_priorities: Vec<(u16, u16)>,
     /// EtherChannel interfaces (`interface Port-channel N`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub port_channels: Vec<PortChannel>,
@@ -291,6 +311,7 @@ impl Switch {
             switchports,
             vlans: default_vlans(),
             stp_mode: StpMode::default(),
+            stp_priorities: Vec::new(),
             port_channels: Vec::new(),
             l3: None,
             rt: SwitchRuntime::default(),
@@ -312,6 +333,43 @@ impl Switch {
     pub fn after_load(&mut self) {
         self.switchports.resize(self.interfaces.len(), SwitchPort::default());
         self.vlans.entry(DEFAULT_VLAN).or_insert_with(|| "default".into());
+    }
+
+    // ----- spanning tree settings ----------------------------------------
+
+    /// Configured priority of a VLAN's spanning tree (without the VLAN id).
+    pub fn stp_priority(&self, vlan: u16) -> u16 {
+        self.stp_priorities.iter().find(|(v, _)| *v == vlan).map_or(DEFAULT_STP_PRIORITY, |(_, p)| *p)
+    }
+
+    /// Bridge priority as advertised: configured priority plus the VLAN id.
+    pub fn bridge_priority(&self, vlan: u16) -> u16 {
+        self.stp_priority(vlan).saturating_add(vlan)
+    }
+
+    /// `spanning-tree vlan N priority X`; the default priority is not kept.
+    pub fn set_stp_priority(&mut self, vlan: u16, priority: u16) {
+        self.stp_priorities.retain(|(v, _)| *v != vlan);
+        if priority != DEFAULT_STP_PRIORITY {
+            self.stp_priorities.push((vlan, priority));
+            self.stp_priorities.sort_unstable();
+        }
+    }
+
+    /// True if a frame of `vlan` may pass the port: it is up and spanning
+    /// tree of that VLAN does not block it.
+    pub fn port_forwards(&self, port: usize, vlan: u16) -> bool {
+        self.interfaces[port].oper_up && !self.rt.blocked.contains(&(port, vlan))
+    }
+
+    /// Sets the per-port `blocking` flag the canvas shows: a port counts as
+    /// blocked when spanning tree blocks every VLAN it carries.
+    fn refresh_blocking(&mut self) {
+        for port in 0..self.interfaces.len() {
+            let mut carried = self.vlans.keys().filter(|&&v| self.switchports[port].carries(v)).peekable();
+            let blocking = carried.peek().is_some() && carried.all(|&v| self.rt.blocked.contains(&(port, v)));
+            self.interfaces[port].blocking = blocking;
+        }
     }
 
     /// Path cost of a port for spanning tree (802.1D short costs). A
@@ -499,10 +557,10 @@ impl Switch {
     }
 
     /// The member port a frame leaves a bundle by (MAC address hash).
-    fn pick_member(&self, logical: usize, frame: &Frame) -> usize {
+    fn pick_member(&self, logical: usize, vlan: u16, frame: &Frame) -> usize {
         let Some(g) = self.bundle_of(logical) else { return logical };
         let members: Vec<usize> =
-            self.bundled_ports(g).into_iter().filter(|&p| self.interfaces[p].forwarding()).collect();
+            self.bundled_ports(g).into_iter().filter(|&p| self.port_forwards(p, vlan)).collect();
         if members.is_empty() {
             return logical;
         }
@@ -514,14 +572,14 @@ impl Switch {
     fn flood_ports(&self, vlan: u16, except: Option<usize>) -> Vec<usize> {
         (0..self.interfaces.len())
             .filter(|&i| self.logical(i) == i && Some(i) != except)
-            .filter(|&i| self.interfaces[i].forwarding() && self.switchports[i].carries(vlan))
+            .filter(|&i| self.port_forwards(i, vlan) && self.switchports[i].carries(vlan))
             .collect()
     }
 
     /// Sends a frame to a list of logical ports, tagging it per port.
     fn send_out(&self, frame: &Frame, vlan: u16, logical_ports: Vec<usize>, actions: &mut Vec<Action>) {
         for out in logical_ports {
-            let port = self.pick_member(out, frame);
+            let port = self.pick_member(out, vlan, frame);
             let mut copy = frame.clone();
             copy.vlan = self.switchports[port].egress_tag(vlan);
             actions.push(Action::Send { iface: port, frame: copy });
@@ -545,42 +603,111 @@ impl Switch {
         let mut ifc = Interface::new(format!("Vlan{vlan}"), mac, true);
         ifc.dot1q = Some(vlan);
         engine.interfaces.push(ifc);
-        engine.interfaces.sort_by_key(|i| i.dot1q);
-        engine.rt.arp.clear();
+        engine.sort_engine_interfaces();
         self.svi(vlan).unwrap_or(0)
     }
 
     pub fn remove_svi(&mut self, vlan: u16) -> bool {
         let Some(i) = self.svi(vlan) else { return false };
-        let Some(engine) = self.l3.as_mut() else { return false };
-        let name = engine.interfaces.remove(i).name;
-        engine.remove_hsrp_iface(&name);
-        engine.forget_iface_settings(&name);
-        engine.rt.arp.clear();
+        self.remove_engine_iface(i);
         true
     }
 
+    /// Takes an interface out of the routing engine with everything
+    /// configured on it.
+    fn remove_engine_iface(&mut self, index: usize) {
+        let Some(engine) = self.l3.as_mut() else { return };
+        let name = engine.interfaces.remove(index).name;
+        engine.remove_hsrp_iface(&name);
+        engine.forget_iface_settings(&name);
+        engine.sort_engine_interfaces();
+    }
+
+    // ----- routed ports (`no switchport`) ----------------------------------
+
+    /// Engine interface of a routed port.
+    pub fn routed_iface(&self, port: usize) -> Option<usize> {
+        if !self.switchports.get(port)?.routed {
+            return None;
+        }
+        let name = &self.interfaces[port].name;
+        self.l3.as_ref()?.interfaces.iter().position(|i| i.dot1q.is_none() && &i.name == name)
+    }
+
+    /// The physical port behind an engine interface, if it is a routed port.
+    pub fn routed_port(&self, engine_iface: usize) -> Option<usize> {
+        let ifc = self.l3.as_ref()?.interfaces.get(engine_iface)?;
+        if ifc.dot1q.is_some() {
+            return None;
+        }
+        (0..self.interfaces.len()).find(|&p| self.switchports[p].routed && self.interfaces[p].name == ifc.name)
+    }
+
+    /// `no switchport` (true) or `switchport` (false). A routed port gets
+    /// an interface in the routing engine; going back removes it with its
+    /// address, access lists, OSPF and HSRP settings.
+    pub fn set_routed(&mut self, port: usize, routed: bool) {
+        if self.switchports[port].routed == routed || self.l3.is_none() {
+            return;
+        }
+        self.switchports[port].routed = routed;
+        self.forget_port(port);
+        if routed {
+            let ifc = Interface::new(self.interfaces[port].name.clone(), self.interfaces[port].mac, true);
+            if let Some(engine) = self.l3.as_mut() {
+                engine.interfaces.push(ifc);
+                engine.sort_engine_interfaces();
+            }
+        } else if let Some(index) = self.l3.as_ref().and_then(|e| {
+            e.interfaces.iter().position(|i| i.dot1q.is_none() && i.name == self.interfaces[port].name)
+        }) {
+            self.remove_engine_iface(index);
+        }
+    }
+
+    /// A frame arrived on a routed port: it goes straight to the engine.
+    fn receive_routed(&mut self, port: usize, frame: Frame, now: u64) -> Vec<Action> {
+        // Routed ports carry no VLAN tags.
+        if frame.vlan.is_some() {
+            return Vec::new();
+        }
+        let Some(index) = self.routed_iface(port) else { return Vec::new() };
+        let Some(engine) = self.l3.as_mut() else { return Vec::new() };
+        let actions = engine.receive(index, frame, now);
+        self.engine_out(actions, now)
+    }
+
     /// An SVI is up while it is enabled, its VLAN exists and at least one
-    /// forwarding port carries the VLAN. Returns `%LINK` messages.
+    /// forwarding port carries the VLAN. A routed port's interface follows
+    /// its physical port. Returns `%LINK` messages.
     pub fn refresh_svis(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
-        let ups: Vec<bool> = match &self.l3 {
+        // (admin up, line up, is a routed port) of every engine interface.
+        let states: Vec<(bool, bool, bool)> = match &self.l3 {
             Some(engine) => engine
                 .interfaces
                 .iter()
-                .map(|svi| {
-                    let vlan = svi.dot1q.unwrap_or(0);
-                    svi.admin_up
-                        && self.vlans.contains_key(&vlan)
-                        && (0..self.interfaces.len())
-                            .any(|p| self.interfaces[p].forwarding() && self.switchports[p].carries(vlan))
+                .enumerate()
+                .map(|(index, ifc)| match ifc.dot1q {
+                    Some(vlan) => {
+                        let up = ifc.admin_up
+                            && self.vlans.contains_key(&vlan)
+                            && (0..self.interfaces.len())
+                                .any(|p| self.port_forwards(p, vlan) && self.switchports[p].carries(vlan));
+                        (ifc.admin_up, up, false)
+                    }
+                    None => match self.routed_port(index) {
+                        Some(p) => (self.interfaces[p].admin_up, self.interfaces[p].oper_up, true),
+                        None => (ifc.admin_up, false, true),
+                    },
                 })
                 .collect(),
             None => return actions,
         };
         let Some(engine) = self.l3.as_mut() else { return actions };
-        for (i, up) in ups.into_iter().enumerate() {
+        for (i, (admin, up, routed)) in states.into_iter().enumerate() {
             let svi = &mut engine.interfaces[i];
+            svi.admin_up = admin;
             if svi.oper_up && !up {
                 engine.rt.arp.retain(|_, e| e.iface != i);
             }
@@ -602,8 +729,9 @@ impl Switch {
                         "\n%LINK-5-CHANGED: Interface {name}, changed state to administratively down\n"
                     ),
                 };
-                // Stay quiet for SVIs that never came up (e.g. right after loading).
-                if !(svi.reported == LinkReport::AdminDown && report == LinkReport::Down) {
+                // Stay quiet for SVIs that never came up (e.g. right after
+                // loading); a routed port's messages come from the port itself.
+                if !routed && !(svi.reported == LinkReport::AdminDown && report == LinkReport::Down) {
                     actions.push(Action::Console(text));
                 }
                 svi.reported = report;
@@ -618,6 +746,14 @@ impl Switch {
         let mut out = Vec::new();
         for action in actions {
             match action {
+                Action::Send { iface, frame } if self.routed_port(iface).is_some() => {
+                    let Some(port) = self.routed_port(iface) else { continue };
+                    out.push(Action::Send { iface: port, frame });
+                }
+                Action::Dropped { iface, frame, reason } if self.routed_port(iface).is_some() => {
+                    let port = self.routed_port(iface).unwrap_or(iface);
+                    out.push(Action::Dropped { iface: port, frame, reason });
+                }
                 Action::Send { iface, frame } => {
                     let vlan = self.l3.as_ref().and_then(|e| e.interfaces.get(iface)).and_then(|i| i.dot1q);
                     let Some(vlan) = vlan else { continue };
@@ -711,11 +847,11 @@ impl Switch {
             FramePayload::Lacp(pdu) => return self.handle_lacp(port, pdu, now),
             _ => {}
         }
-        if !self.interfaces[port].forwarding() {
-            return actions;
+        if self.switchports[port].routed {
+            return self.receive_routed(port, frame, now);
         }
         let Some(vlan) = self.switchports[port].ingress_vlan(frame.vlan) else { return actions };
-        if !self.vlans.contains_key(&vlan) {
+        if !self.vlans.contains_key(&vlan) || !self.port_forwards(port, vlan) {
             return actions;
         }
         let secure = self.check_port_security(port, &frame, vlan);
@@ -771,36 +907,50 @@ impl Switch {
 
     // ----- spanning tree -------------------------------------------------
 
-    /// Installs a new spanning tree result. Returns true when it changed,
-    /// in which case the MAC table is flushed (like a topology change).
+    /// Installs the spanning tree results (one per VLAN). Returns true
+    /// when something changed, in which case the MAC table is flushed
+    /// (like a topology change).
     ///
-    /// A port that becomes root or designated forwards at once with RSTP
-    /// (or when `immediate`, e.g. right after loading a saved topology).
-    /// With classic STP it listens and learns for 2 x 15 s first and stays
-    /// blocked meanwhile; the returned actions wake the switch up then.
-    pub fn set_stp(&mut self, stp: StpState, now: u64, immediate: bool) -> (bool, Vec<Action>) {
+    /// A port that becomes root or designated in a VLAN forwards that VLAN
+    /// at once with RSTP (or when `immediate`, e.g. right after loading a
+    /// saved topology). With classic STP it listens and learns for 2 x 15 s
+    /// first and stays blocked meanwhile; the returned actions wake the
+    /// switch up then.
+    pub fn set_stp(&mut self, stp: BTreeMap<u16, StpState>, now: u64, immediate: bool) -> (bool, Vec<Action>) {
         let mut actions = Vec::new();
         if self.rt.stp == stp {
             return (false, actions);
         }
         let forwards = |role: Option<PortRole>| matches!(role, Some(PortRole::Root | PortRole::Designated));
         let rapid = self.stp_mode == StpMode::RapidPvst;
-        for (port, &role) in stp.roles.iter().enumerate() {
-            let was_forwarding = forwards(self.rt.stp.roles.get(port).copied().flatten())
-                && !self.rt.forward_at.contains_key(&port);
-            if !forwards(role) {
-                self.rt.forward_at.remove(&port);
-                self.interfaces[port].blocking = role == Some(PortRole::Alternate);
-            } else if was_forwarding || rapid || immediate {
-                self.rt.forward_at.remove(&port);
-                self.interfaces[port].blocking = false;
-            } else if let std::collections::btree_map::Entry::Vacant(entry) = self.rt.forward_at.entry(port) {
-                entry.insert(now + 2 * FORWARD_DELAY_MS);
-                self.interfaces[port].blocking = true;
-                actions.push(Action::Schedule { delay_ms: 2 * FORWARD_DELAY_MS, timer: Timer::StpForward });
+        for (&vlan, state) in &stp {
+            let old = self.rt.stp.get(&vlan);
+            for (port, &role) in state.roles.iter().enumerate() {
+                let key = (port, vlan);
+                let old_role = old.and_then(|o| o.roles.get(port).copied().flatten());
+                let was_forwarding = forwards(old_role) && !self.rt.forward_at.contains_key(&key);
+                if !forwards(role) {
+                    self.rt.forward_at.remove(&key);
+                    if role == Some(PortRole::Alternate) {
+                        self.rt.blocked.insert(key);
+                    } else {
+                        self.rt.blocked.remove(&key);
+                    }
+                } else if was_forwarding || rapid || immediate {
+                    self.rt.forward_at.remove(&key);
+                    self.rt.blocked.remove(&key);
+                } else if let std::collections::btree_map::Entry::Vacant(entry) = self.rt.forward_at.entry(key) {
+                    entry.insert(now + 2 * FORWARD_DELAY_MS);
+                    self.rt.blocked.insert(key);
+                    actions.push(Action::Schedule { delay_ms: 2 * FORWARD_DELAY_MS, timer: Timer::StpForward });
+                }
             }
         }
+        // VLANs that no longer exist leave no state behind.
+        self.rt.forward_at.retain(|(_, v), _| stp.contains_key(v));
+        self.rt.blocked.retain(|(_, v)| stp.contains_key(v));
         self.rt.stp = stp;
+        self.refresh_blocking();
         self.rt.mac_table.clear();
         (true, actions)
     }
@@ -812,12 +962,12 @@ impl Switch {
         self.rt.learn_after_ms = now + TC_WHILE_MS;
     }
 
-    /// Spanning tree state of a port at `now`.
-    pub fn port_state(&self, port: usize, now: u64) -> PortState {
-        match self.rt.forward_at.get(&port) {
+    /// Spanning tree state of a port in one VLAN at `now`.
+    pub fn port_state(&self, port: usize, vlan: u16, now: u64) -> PortState {
+        match self.rt.forward_at.get(&(port, vlan)) {
             Some(&at) if at.saturating_sub(now) > FORWARD_DELAY_MS => PortState::Listening,
             Some(_) => PortState::Learning,
-            None if self.interfaces[port].blocking => PortState::Blocking,
+            None if self.rt.blocked.contains(&(port, vlan)) => PortState::Blocking,
             None => PortState::Forwarding,
         }
     }
@@ -837,13 +987,14 @@ impl Switch {
                 actions.push(Action::Schedule { delay_ms: HELLO_MS, timer: Timer::StpHello });
             }
             Timer::StpForward => {
-                let ready: Vec<usize> =
-                    self.rt.forward_at.iter().filter(|(_, &at)| at <= now).map(|(&p, _)| p).collect();
-                for port in &ready {
-                    self.rt.forward_at.remove(port);
-                    self.interfaces[*port].blocking = false;
+                let ready: Vec<(usize, u16)> =
+                    self.rt.forward_at.iter().filter(|(_, &at)| at <= now).map(|(&k, _)| k).collect();
+                for key in &ready {
+                    self.rt.forward_at.remove(key);
+                    self.rt.blocked.remove(key);
                 }
                 if !ready.is_empty() {
+                    self.refresh_blocking();
                     // Redraw the port lights.
                     actions.push(Action::ConfigChanged);
                 }
@@ -853,26 +1004,29 @@ impl Switch {
         actions
     }
 
-    /// Designated ports advertise the tree to their segment.
+    /// Designated ports advertise the tree of each VLAN they carry (PVST+
+    /// sends one hello per VLAN, tagged like the VLAN's other frames).
     fn send_hellos(&self, actions: &mut Vec<Action>) {
-        let stp = &self.rt.stp;
-        for (port, role) in stp.roles.iter().enumerate() {
-            if *role != Some(PortRole::Designated) || !self.interfaces[port].forwarding() || self.logical(port) != port {
-                continue;
+        for (&vlan, stp) in &self.rt.stp {
+            for (port, role) in stp.roles.iter().enumerate() {
+                if *role != Some(PortRole::Designated) || !self.port_forwards(port, vlan) || self.logical(port) != port {
+                    continue;
+                }
+                let bpdu = Bpdu {
+                    rstp: self.stp_mode == StpMode::RapidPvst,
+                    root_priority: stp.root_priority,
+                    root: stp.root,
+                    root_cost: stp.root_cost,
+                    bridge_priority: self.bridge_priority(vlan),
+                    bridge: self.bridge_mac,
+                    port: port as u16 + 1,
+                    role: BpduRole::Designated,
+                    forwarding: true,
+                };
+                let mut frame = Frame::new(self.interfaces[port].mac, MacAddr::STP_MULTICAST, FramePayload::Bpdu(bpdu));
+                frame.vlan = self.switchports[port].egress_tag(vlan);
+                actions.push(Action::Send { iface: port, frame });
             }
-            let bpdu = Bpdu {
-                rstp: self.stp_mode == StpMode::RapidPvst,
-                root_priority: BRIDGE_PRIORITY,
-                root: stp.root,
-                root_cost: stp.root_cost,
-                bridge_priority: BRIDGE_PRIORITY,
-                bridge: self.bridge_mac,
-                port: port as u16 + 1,
-                role: BpduRole::Designated,
-                forwarding: true,
-            };
-            let frame = Frame::new(self.interfaces[port].mac, MacAddr::STP_MULTICAST, FramePayload::Bpdu(bpdu));
-            actions.push(Action::Send { iface: port, frame });
         }
     }
 }

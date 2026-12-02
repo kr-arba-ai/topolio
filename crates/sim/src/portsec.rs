@@ -346,7 +346,13 @@ impl Switch {
                 "notconnect"
             };
             let sp = &self.switchports[i];
-            let vlan = if sp.mode == PortMode::Trunk { "trunk".to_string() } else { sp.access_vlan.to_string() };
+            let vlan = if sp.routed {
+                "routed".to_string()
+            } else if sp.mode == PortMode::Trunk {
+                "trunk".to_string()
+            } else {
+                sp.access_vlan.to_string()
+            };
             let (speed, kind) = if ifc.is_gigabit() { ("a-1000", "10/100/1000BaseTX") } else { ("a-100", "10/100BaseTX") };
             let name: String = ifc.description.clone().unwrap_or_default().chars().take(18).collect();
             let _ = writeln!(out, "{:<9} {name:<18} {status:<12} {vlan:<10} a-full  {speed:<5} {kind}", ifc.table_name());

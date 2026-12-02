@@ -368,6 +368,8 @@ fn access_ports_in_different_vlans_are_isolated() {
     assert!(log(&t, a).contains("Lost = 4 (100% loss)"), "{}", log(&t, a));
 
     type_lines(&mut t, s, &["switchport access vlan 1"]);
+    // Classic spanning tree: the port listens and learns in VLAN 1 first.
+    run_for(&mut t, 31_000);
     t.console_input(a, "ping 10.0.0.2");
     run_for(&mut t, 40_000);
     assert!(log(&t, a).contains("Received = 4, Lost = 0 (0% loss)"), "{}", log(&t, a));
@@ -835,4 +837,132 @@ fn interface_range_configures_every_port() {
     assert!(!switch(&t, s).interfaces[24].admin_up && !switch(&t, s).interfaces[25].admin_up);
     type_lines(&mut t, s, &["conf t", "int range fa0/5 - 3"]);
     assert!(log(&t, s).contains("% Invalid interface range"));
+}
+
+/// Lines of `show spanning-tree vlan N` that describe a blocked port.
+fn vlan_blocked_ports(t: &mut Topology, sw: DeviceId, vlan: u16) -> Vec<String> {
+    let before = log(t, sw).len();
+    t.console_input(sw, &format!("show spanning-tree vlan {vlan}"));
+    let out = log(t, sw);
+    out[before..].lines().filter(|l| l.contains("Altn BLK")).map(|l| l.split_whitespace().next().unwrap().to_string()).collect()
+}
+
+#[test]
+fn spanning_tree_runs_per_vlan_and_follows_the_configured_root() {
+    let mut t = crate::lab::l3_hsrp_lab();
+    run_for(&mut t, 15_000);
+    let (d1, d2, asw) = (device_id(&t, "DSW1"), device_id(&t, "DSW2"), device_id(&t, "ASW1"));
+
+    // VLAN 10 is rooted at DSW1 and VLAN 20 at DSW2: ASW1 blocks the
+    // uplink to the other distribution switch in each VLAN.
+    assert_eq!(vlan_blocked_ports(&mut t, asw, 10), ["Gi0/2"]);
+    assert_eq!(vlan_blocked_ports(&mut t, asw, 20), ["Gi0/1"]);
+    type_lines(&mut t, d1, &["show spanning-tree vlan 10", "show spanning-tree vlan 20"]);
+    let out = log(&t, d1);
+    assert!(out.contains("VLAN0010") && out.contains("Priority    24586"), "{out}");
+    assert!(out.contains("(priority 24576 sys-id-ext 10)"), "{out}");
+    assert!(out.contains("(priority 28672 sys-id-ext 20)"), "{out}");
+    type_lines(&mut t, d2, &["show spanning-tree vlan 20"]);
+    assert!(log(&t, d2).contains("This bridge is the root"), "{}", log(&t, d2));
+
+    // A trunk blocked in one VLAN still carries the other.
+    type_lines(&mut t, asw, &["show interfaces trunk"]);
+    assert!(log(&t, asw).contains("Gi0/1       1,10\nGi0/2       20\n"), "{}", log(&t, asw));
+
+    // The result is part of the saved configuration.
+    type_lines(&mut t, d1, &["show running-config"]);
+    let config = log(&t, d1);
+    assert!(config.contains("spanning-tree vlan 10 priority 24576"), "{config}");
+    assert!(config.contains("spanning-tree vlan 20 priority 28672"), "{config}");
+    let json = serde_json::to_string(&t).unwrap();
+    let mut loaded: Topology = serde_json::from_str(&json).unwrap();
+    loaded.after_load();
+    let asw = device_id(&loaded, "ASW1");
+    assert_eq!(vlan_blocked_ports(&mut loaded, asw, 10), ["Gi0/2"]);
+
+    // Priorities must be multiples of 4096.
+    type_lines(&mut t, d1, &["configure terminal", "spanning-tree vlan 10 priority 100"]);
+    assert!(log(&t, d1).contains("increments of 4096"), "{}", log(&t, d1));
+    type_lines(&mut t, d1, &["no spanning-tree vlan 10 root", "end", "show spanning-tree vlan 10"]);
+    assert!(log(&t, d1).contains("sys-id-ext 10"), "{}", log(&t, d1));
+}
+
+#[test]
+fn routed_port_lab_forms_ospf_and_routes_between_vlans() {
+    let mut t = crate::lab::l3_routed_port_lab();
+    run_for(&mut t, 60_000);
+    let (d1, d2, pc10) = (device_id(&t, "DSW1"), device_id(&t, "DSW2"), device_id(&t, "PC10"));
+
+    type_lines(&mut t, d1, &["show ip interface brief", "show interfaces status", "show ip ospf neighbor", "show ip route"]);
+    let out = log(&t, d1);
+    assert!(out.contains("GigabitEthernet0/1     10.0.12.1       YES manual up"), "{out}");
+    assert!(out.contains("routed"), "{out}");
+    assert!(out.contains("FULL"), "{out}");
+    assert!(out.contains("192.168.20.0"), "{out}");
+
+    let out = ping_ok(&mut t, pc10, "192.168.20.11");
+    assert!(out.contains("TTL=126") && !out.contains("Received = 0"), "{out}");
+
+    // The routed port carries no spanning tree and no VLAN.
+    type_lines(&mut t, d1, &["show running-config"]);
+    let config = log(&t, d1);
+    assert!(
+        config.contains("interface GigabitEthernet0/1\n description routed link\n no switchport\n ip address 10.0.12.1 255.255.255.252\n"),
+        "{config}"
+    );
+    assert!(!t.view().devices.iter().any(|d| d.interfaces.iter().any(|i| i.blocking)));
+
+    // Survives a save and reload.
+    let json = serde_json::to_string(&t).unwrap();
+    let mut loaded: Topology = serde_json::from_str(&json).unwrap();
+    loaded.after_load();
+    let (l1, lpc) = (device_id(&loaded, "DSW1"), device_id(&loaded, "PC10"));
+    run_for(&mut loaded, 60_000);
+    let out = ping_ok(&mut loaded, lpc, "192.168.20.11");
+    assert!(out.contains("TTL=126") && !out.contains("Received = 0"), "{out}");
+    let _ = l1;
+
+    // An access list on the routed port blocks the traffic.
+    type_lines(
+        &mut t,
+        d1,
+        &[
+            "configure terminal",
+            "ip access-list extended NO20",
+            "deny ip 192.168.10.0 0.0.0.255 192.168.20.0 0.0.0.255",
+            "permit ip any any",
+            "exit",
+            "interface GigabitEthernet0/1",
+            "ip access-group NO20 out",
+            "end",
+        ],
+    );
+    let out = ping_ok(&mut t, pc10, "192.168.20.11");
+    assert!(out.contains("Destination host unreachable") && !out.contains("TTL=126"), "{out}");
+
+    // `switchport` turns it back into a switched port without an address.
+    type_lines(&mut t, d2, &["configure terminal", "interface GigabitEthernet0/1", "switchport", "end", "show ip interface brief"]);
+    let out = log(&t, d2);
+    assert!(out.rsplit("Interface").next().unwrap().contains("GigabitEthernet0/1     unassigned"), "{out}");
+}
+
+#[test]
+fn pvst_lab_blocks_a_different_link_in_each_vlan() {
+    let mut t = crate::lab::pvst_lab();
+    run_for(&mut t, 15_000);
+    let (sw1, sw3, pc2, pc3) = (device_id(&t, "SW1"), device_id(&t, "SW3"), device_id(&t, "PC10-2"), device_id(&t, "PC10-3"));
+    assert_eq!(vlan_blocked_ports(&mut t, sw3, 10), ["Gi0/1"]);
+    assert_eq!(vlan_blocked_ports(&mut t, sw3, 20), ["Gi0/2"]);
+    assert!(vlan_blocked_ports(&mut t, sw1, 10).is_empty());
+
+    // Same VLAN across the triangle works.
+    let out = ping_ok(&mut t, pc2, "192.168.10.13");
+    assert!(out.contains("TTL=128") && !out.contains("Received = 0"), "{out}");
+
+    // SW3 takes over VLAN 10: its blocked port moves.
+    type_lines(&mut t, sw3, &["configure terminal", "spanning-tree vlan 10 root primary", "end"]);
+    run_for(&mut t, 5_000);
+    type_lines(&mut t, sw3, &["show spanning-tree vlan 10"]);
+    assert!(log(&t, sw3).contains("This bridge is the root"), "{}", log(&t, sw3));
+    let _ = pc3;
 }

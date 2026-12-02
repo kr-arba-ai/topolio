@@ -52,6 +52,15 @@ pub enum Cmd {
     NoVlan,
     SpanningTreeModePvst,
     SpanningTreeModeRapidPvst,
+    SpanningTreeVlanPriority,
+    NoSpanningTreeVlanPriority,
+    SpanningTreeVlanRootPrimary,
+    SpanningTreeVlanRootSecondary,
+    NoSpanningTreeVlanRoot,
+    ShowSpanningTreeVlan,
+    /// `switchport` / `no switchport` (routed port) on a layer 3 switch.
+    Switchport,
+    NoSwitchport,
     IpDhcpPool,
     NoIpDhcpPool,
     IpDhcpExcluded,
@@ -340,6 +349,10 @@ static SWITCH_EXEC: &[Spec] = &[
     spec(Cmd::ShowMacAddressTable, &[SHOW, MAC, ADDRESS_TABLE]),
     spec(Cmd::ShowMacAddressTable, &[SHOW, MAC_ADDRESS_TABLE]),
     spec(Cmd::ShowSpanningTree, &[SHOW, Kw("spanning-tree", "Spanning tree topology")]),
+    spec(
+        Cmd::ShowSpanningTreeVlan,
+        &[SHOW, Kw("spanning-tree", "Spanning tree topology"), Kw("vlan", "VLAN Switch Spanning Trees"), VLAN_ID_SHOW],
+    ),
 ];
 
 /// Privileged EXEC only.
@@ -402,9 +415,29 @@ const VLAN_ID: Tok = Num(1, 4094, "ISL VLAN IDs 1-1005");
 const IP_DHCP: [Tok; 2] = [Kw("ip", "Global IP configuration subcommands"), Kw("dhcp", "Configure DHCP server and relay parameters")];
 const POOL: Tok = Kw("pool", "Configure DHCP address pools");
 const EXCLUDED: Tok = Kw("excluded-address", "Prevent DHCP from assigning certain addresses");
+const VLAN_ID_SHOW: Tok = Num(1, 4094, "VLAN Switch Spanning Trees");
+const SPANNING_TREE: Tok = Kw("spanning-tree", "Spanning Tree Subsystem");
+const STP_VLAN: Tok = Kw("vlan", "VLAN Switch Spanning Tree");
+const STP_VLAN_LIST: Tok = Word("vlan range, example: 1,3-5,7,9-11");
+const STP_PRIORITY: Tok = Kw("priority", "Set the bridge priority for the spanning tree");
+const STP_ROOT: Tok = Kw("root", "Configure switch as root");
 const SPANNING_MODE: [Tok; 2] = [Kw("spanning-tree", "Spanning Tree Subsystem"), Kw("mode", "Spanning tree operating mode")];
 
 static SWITCH_GLOBAL: &[Spec] = &[
+    spec(
+        Cmd::SpanningTreeVlanPriority,
+        &[SPANNING_TREE, STP_VLAN, STP_VLAN_LIST, STP_PRIORITY, Num(0, 61440, "Bridge priority in increments of 4096")],
+    ),
+    spec(Cmd::NoSpanningTreeVlanPriority, &[NO, SPANNING_TREE, STP_VLAN, STP_VLAN_LIST, STP_PRIORITY]),
+    spec(
+        Cmd::SpanningTreeVlanRootPrimary,
+        &[SPANNING_TREE, STP_VLAN, STP_VLAN_LIST, STP_ROOT, Kw("primary", "Configure this switch as primary root for this spanning tree")],
+    ),
+    spec(
+        Cmd::SpanningTreeVlanRootSecondary,
+        &[SPANNING_TREE, STP_VLAN, STP_VLAN_LIST, STP_ROOT, Kw("secondary", "Configure switch as secondary root")],
+    ),
+    spec(Cmd::NoSpanningTreeVlanRoot, &[NO, SPANNING_TREE, STP_VLAN, STP_VLAN_LIST, STP_ROOT]),
     spec(Cmd::Vlan, &[Kw("vlan", "Vlan commands"), VLAN_ID]),
     spec(Cmd::NoVlan, &[NO, Kw("vlan", "Vlan commands"), VLAN_ID]),
     spec(Cmd::SpanningTreeModePvst, &[SPANNING_MODE[0], SPANNING_MODE[1], Kw("pvst", "Per-Vlan spanning tree mode")]),
@@ -552,6 +585,12 @@ static SWITCH_INTERFACE: &[Spec] = &[
     spec(Cmd::NoSwitchportAccessVlan, &[NO, SWITCHPORT, ACCESS, SP_VLAN]),
     spec(Cmd::SwitchportTrunkNativeVlan, &[SWITCHPORT, TRUNK, NATIVE, Kw("vlan", "Set native VLAN when interface is in trunking mode"), VLAN_ID]),
     spec(Cmd::NoSwitchportTrunkNativeVlan, &[NO, SWITCHPORT, TRUNK, NATIVE, Kw("vlan", "Set native VLAN when interface is in trunking mode")]),
+];
+
+/// Switched or routed port, on layer 3 switches.
+static L3_PORT_INTERFACE: &[Spec] = &[
+    spec(Cmd::Switchport, &[SWITCHPORT]),
+    spec(Cmd::NoSwitchport, &[NO, SWITCHPORT]),
 ];
 
 static ROUTER_INTERFACE: &[Spec] = &[spec(
@@ -830,9 +869,21 @@ pub fn specs_for(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
             &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, PORT_SECURITY_EXEC, PRIV_ONLY, SWITCH_PRIV, PORT_SECURITY_PRIV]
         }
         (Switch, CliMode::GlobalConfig) => &[GLOBAL_COMMON, SWITCH_GLOBAL, PORT_CHANNEL_GLOBAL],
-        (Switch | L3Switch, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => {
+        (Switch, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => {
             &[SWITCH_INTERFACE, PORT_SECURITY_INTERFACE, CHANNEL_INTERFACE, INTERFACE_COMMON]
         }
+        // A layer 3 switch port is either switched or routed (`no switchport`).
+        (L3Switch, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => &[
+            SWITCH_INTERFACE,
+            L3_PORT_INTERFACE,
+            PORT_SECURITY_INTERFACE,
+            CHANNEL_INTERFACE,
+            IP_INTERFACE,
+            ACL_INTERFACE,
+            OSPF_INTERFACE,
+            HSRP_INTERFACE,
+            INTERFACE_COMMON,
+        ],
         (Switch | L3Switch, CliMode::PortChannelConfig(_)) => &[SWITCH_INTERFACE, INTERFACE_COMMON],
         (Switch | L3Switch, CliMode::VlanConfig(_)) => &[VLAN_CONFIG],
         (L3Switch, CliMode::UserExec) => {

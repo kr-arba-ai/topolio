@@ -445,9 +445,13 @@ pub fn l3_svi_lab() -> Topology {
 /// ```
 pub fn l3_hsrp_lab() -> Topology {
     let mut t = Topology::new("L3 스위치 HSRP 실습");
-    let dist = |me: u8, pri10: u8, pri20: u8| -> Vec<String> {
+    // STP root of each VLAN = its HSRP active switch, so frames to the
+    // gateway take the direct path (VLAN 10 -> DSW1, VLAN 20 -> DSW2).
+    let dist = |me: u8, pri10: u8, pri20: u8, root10: &str, root20: &str| -> Vec<String> {
         vec![
             "ip routing".into(),
+            format!("spanning-tree vlan 10 root {root10}"),
+            format!("spanning-tree vlan 20 root {root20}"),
             "vlan 10".into(),
             "name USERS".into(),
             "vlan 20".into(),
@@ -468,8 +472,8 @@ pub fn l3_hsrp_lab() -> Topology {
             "standby 20 preempt".into(),
         ]
     };
-    let d1 = dist(2, 110, 100);
-    let d2 = dist(3, 100, 110);
+    let d1 = dist(2, 110, 100, "primary", "secondary");
+    let d2 = dist(3, 100, 110, "secondary", "primary");
     let dsw1 = add_switch(&mut t, DeviceKind::L3Switch, "DSW1", 288.0, 120.0, &d1.iter().map(String::as_str).collect::<Vec<_>>());
     let dsw2 = add_switch(&mut t, DeviceKind::L3Switch, "DSW2", 672.0, 120.0, &d2.iter().map(String::as_str).collect::<Vec<_>>());
     let asw1 = add_switch(
@@ -506,6 +510,8 @@ pub fn l3_hsrp_lab() -> Topology {
         "L3 스위치 HSRP 실습 (게이트웨이 이중화)",
         "DSW1·DSW2 = L3 스위치, ASW1 = L2 스위치. PC의 게이트웨이는 가상 IP .1",
         "VLAN 10은 DSW1이 Active(우선순위 110), VLAN 20은 DSW2가 Active(110) → 부하 분산",
+        "스패닝 트리도 VLAN별로 맞춰 둠: VLAN 10 루트 = DSW1, VLAN 20 루트 = DSW2 (spanning-tree vlan N root primary)",
+        "→ ASW1은 VLAN 10은 DSW2 쪽, VLAN 20은 DSW1 쪽 링크를 막아서(BLK) 게이트웨이로 가는 길이 우회 없이 직결돼요.",
         "※ 작업공간을 연 뒤 약 10초가 지나야 Active/Standby가 정해져요.",
         "",
         "1. DSW1 CLI: show standby brief → Vl10 Active / Vl20 Standby (DSW2는 반대)",
@@ -515,8 +521,143 @@ pub fn l3_hsrp_lab() -> Topology {
         "   DSW1 conf t → interface vlan 10 → shutdown",
         "   → 약 10초 뒤 DSW2에 %HSRP-6-STATECHANGE: Vlan10 Grp 10 state Standby -> Active, ping 다시 성공",
         "5. 복구: DSW1 interface vlan 10 → no shutdown → preempt라 DSW1이 다시 Active (Coup 패킷)",
+        "6. STP 확인: ASW1에서 show spanning-tree vlan 10 / vlan 20 → Gi0/1, Gi0/2 중 BLK(Altn)인 포트가 VLAN마다 달라요.",
+        "   DSW1에서 show spanning-tree vlan 10 → This bridge is the root",
     ];
-    t.add_note(48.0, 528.0, 864.0, 276.0, &steps.join("\n"));
+    t.add_note(48.0, 528.0, 864.0, 324.0, &steps.join("\n"));
+    t
+}
+
+/// Three layer 2 switches in a triangle, with a different spanning tree
+/// root per VLAN.
+///
+/// ```text
+///               SW1 (root of VLAN 10)
+///        Gi0/1 /     \ Gi0/2
+///          Gi0/1     Gi0/2
+///   SW2 (root of VLAN 20) Gi0/2 ---- Gi0/1 SW3
+/// ```
+///
+/// With one tree for all VLANs the same link would be idle for both; with
+/// PVST+ SW3 blocks the link to SW2 in VLAN 10 and the link to SW1 in
+/// VLAN 20, so each uplink carries one VLAN.
+pub fn pvst_lab() -> Topology {
+    let mut t = Topology::new("VLAN별 스패닝 트리 실습");
+    let base = |root10: &'static str, root20: &'static str| -> Vec<String> {
+        let mut lines: Vec<String> = vec![
+            "vlan 10".into(),
+            "name SALES".into(),
+            "vlan 20".into(),
+            "name DEV".into(),
+            "interface FastEthernet0/1".into(),
+            "switchport mode access".into(),
+            "interface GigabitEthernet0/1".into(),
+            "switchport mode trunk".into(),
+            "interface GigabitEthernet0/2".into(),
+            "switchport mode trunk".into(),
+            "exit".into(),
+        ];
+        for (vlan, root) in [(10, root10), (20, root20)] {
+            if !root.is_empty() {
+                lines.push(format!("spanning-tree vlan {vlan} root {root}"));
+            }
+        }
+        lines
+    };
+    let with_access = |mut lines: Vec<String>, vlan: u16| {
+        lines.insert(6, format!("switchport access vlan {vlan}"));
+        lines
+    };
+    let sw1 = add_switch(&mut t, DeviceKind::Switch, "SW1", 480.0, 96.0, &with_access(base("primary", "secondary"), 20).iter().map(String::as_str).collect::<Vec<_>>());
+    let sw2 = add_switch(&mut t, DeviceKind::Switch, "SW2", 240.0, 288.0, &with_access(base("secondary", "primary"), 10).iter().map(String::as_str).collect::<Vec<_>>());
+    let sw3 = add_switch(&mut t, DeviceKind::Switch, "SW3", 720.0, 288.0, &with_access(base("", ""), 10).iter().map(String::as_str).collect::<Vec<_>>());
+    let ep = |device, iface| Endpoint { device, iface };
+    for (a, b) in [(ep(sw1, gi(1)), ep(sw2, gi(1))), (ep(sw2, gi(2)), ep(sw3, gi(1))), (ep(sw3, gi(2)), ep(sw1, gi(2)))] {
+        t.connect(a, b, CableChoice::Auto).expect("trunk cable");
+    }
+    add_pc(&mut t, "PC20-1", 480.0, 0.0, "192.168.20.11", None, ep(sw1, 0));
+    add_pc(&mut t, "PC10-2", 240.0, 432.0, "192.168.10.12", None, ep(sw2, 0));
+    add_pc(&mut t, "PC10-3", 720.0, 432.0, "192.168.10.13", None, ep(sw3, 0));
+
+    let steps = [
+        "VLAN별 스패닝 트리 실습 (PVST+, Rapid-PVST+)",
+        "VLAN 10 루트 = SW1 (root primary), VLAN 20 루트 = SW2 (root primary). SW3는 우선순위를 건드리지 않았어요.",
+        "※ 작업공간을 연 직후 몇 초는 포트 상태가 정해지는 중이에요.",
+        "",
+        "1. SW3 CLI: show spanning-tree vlan 10 → Gi0/1 이 Altn BLK (SW2 쪽 링크가 막힘)",
+        "   show spanning-tree vlan 20 → 이번엔 Gi0/2 가 Altn BLK (SW1 쪽 링크가 막힘)",
+        "   → 같은 트렁크 포트라도 VLAN마다 역할이 달라요. show interfaces trunk 마지막 표로도 확인.",
+        "2. SW1: show spanning-tree vlan 10 → This bridge is the root, Priority 24586 (24576 + VLAN 10)",
+        "3. 루트 바꾸기: SW3 conf t → spanning-tree vlan 10 root primary → SW3가 VLAN 10 루트가 되고 BLK 포트가 바뀜",
+        "   spanning-tree vlan 10 priority 4096 (4096 단위만 가능), no spanning-tree vlan 10 root 로 되돌림",
+        "4. 장애: SW1 Gi0/1 에 shutdown → VLAN 10 은 SW3 를 거쳐 우회, VLAN 20 은 영향 없음 (RSTP는 즉시 전환)",
+        "5. PC10-2 에서 ping 192.168.10.13 → 성공 (같은 VLAN 10), 패킷 캡처 STP 필터로 VLAN마다 BPDU가 따로 나가는 걸 볼 수 있어요.",
+    ];
+    t.add_note(48.0, 528.0, 912.0, 300.0, &steps.join("\n"));
+    t
+}
+
+/// Two layer 3 switches joined by a routed port link running OSPF.
+///
+/// ```text
+///   PC10 -- Fa0/1 [DSW1] Gi0/1 ===== Gi0/1 [DSW2] Fa0/1 -- PC20
+///   VLAN 10 192.168.10.0/24   10.0.12.1/30  .2/30   VLAN 20 192.168.20.0/24
+///                 `no switchport` on both Gi0/1 (routed ports)
+/// ```
+///
+/// The link between the switches is a plain routed port with an IP
+/// address, not a VLAN trunk: no spanning tree, no SVI. OSPF area 0 runs
+/// over it and the two user VLANs.
+pub fn l3_routed_port_lab() -> Topology {
+    let mut t = Topology::new("L3 스위치 routed port 실습");
+    let dist = |me: u8, vlan: u8, vlan_name: &str| -> Vec<String> {
+        vec![
+            "ip routing".into(),
+            format!("vlan {vlan}0"),
+            format!("name {vlan_name}"),
+            "interface FastEthernet0/1".into(),
+            "switchport mode access".into(),
+            format!("switchport access vlan {vlan}0"),
+            "interface GigabitEthernet0/1".into(),
+            "no switchport".into(),
+            "description routed link".into(),
+            format!("ip address 10.0.12.{me} 255.255.255.252"),
+            "no shutdown".into(),
+            format!("interface vlan {vlan}0"),
+            format!("ip address 192.168.{vlan}0.1 255.255.255.0"),
+            "exit".into(),
+            "router ospf 1".into(),
+            "network 10.0.12.0 0.0.0.3 area 0".into(),
+            format!("network 192.168.{vlan}0.0 0.0.0.255 area 0"),
+            "exit".into(),
+        ]
+    };
+    let d1 = dist(1, 1, "USERS10");
+    let d2 = dist(2, 2, "USERS20");
+    let dsw1 = add_switch(&mut t, DeviceKind::L3Switch, "DSW1", 288.0, 168.0, &d1.iter().map(String::as_str).collect::<Vec<_>>());
+    let dsw2 = add_switch(&mut t, DeviceKind::L3Switch, "DSW2", 672.0, 168.0, &d2.iter().map(String::as_str).collect::<Vec<_>>());
+    let ep = |device, iface| Endpoint { device, iface };
+    t.connect(ep(dsw1, gi(1)), ep(dsw2, gi(1)), CableChoice::Auto).expect("routed link");
+    add_pc(&mut t, "PC10", 288.0, 336.0, "192.168.10.11", Some("192.168.10.1"), ep(dsw1, 0));
+    add_pc(&mut t, "PC20", 672.0, 336.0, "192.168.20.11", Some("192.168.20.1"), ep(dsw2, 0));
+
+    let steps = [
+        "L3 스위치 routed port 실습 (no switchport)",
+        "DSW1·DSW2의 Gi0/1은 `no switchport`로 만든 라우티드 포트이고 IP(10.0.12.0/30)가 직접 붙어 있어요.",
+        "VLAN·SVI·트렁크 없이 포인트-투-포인트 링크로 쓰고, OSPF area 0이 이 링크와 두 사용자 VLAN 위에서 돌아요.",
+        "※ OSPF 이웃이 맺어지기까지 약 40초 걸려요.",
+        "",
+        "1. DSW1 CLI: show ip interface brief → GigabitEthernet0/1 이 10.0.12.1 로 표시",
+        "   show interfaces status → Gi0/1 의 Vlan 열이 routed",
+        "   show running-config → interface GigabitEthernet0/1 에 no switchport + ip address",
+        "2. show ip ospf neighbor → DSW2 와 FULL, show ip route → O 192.168.20.0/24 via 10.0.12.2",
+        "3. PC10에서 ping 192.168.20.11 → 성공 (첫 ARP 때 1~2개 손실 가능)",
+        "4. 패킷 캡처를 켜면 routed 포트에는 VLAN 태그도 STP BPDU도 없이 OSPF Hello 만 오가요.",
+        "5. ACL: DSW1 conf t → ip access-list extended NO20 → deny ip 192.168.10.0 0.0.0.255 192.168.20.0 0.0.0.255 → permit ip any any",
+        "   interface GigabitEthernet0/1 → ip access-group NO20 out → PC10 의 ping 이 막힘 (no ip access-group NO20 out 로 해제)",
+        "6. 되돌리기: interface GigabitEthernet0/1 → switchport → 다시 스위치 포트(ip 설정은 사라짐)",
+    ];
+    t.add_note(48.0, 480.0, 864.0, 300.0, &steps.join("\n"));
     t
 }
 

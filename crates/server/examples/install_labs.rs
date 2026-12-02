@@ -19,11 +19,13 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let data_dir = args.next().unwrap_or_else(|| "data".into());
     let owner = args.next().unwrap_or_else(|| "user1".into());
-    let labs: [(&str, fn() -> Topology); 17] = [
+    let labs: [(&str, fn() -> Topology); 19] = [
         ("wlab-l2-lacp", lab::lacp_l2_lab),
         ("wlab-l3-svi", lab::l3_svi_lab),
         ("wlab-l3-hsrp", lab::l3_hsrp_lab),
         ("wlab-l3-lacp", lab::l3_lacp_lab),
+        ("wlab-l2-pvst", lab::pvst_lab),
+        ("wlab-l3-routed-port", lab::l3_routed_port_lab),
         ("wlab-srv-dns", lab::server_dns_lab),
         ("wlab-srv-dhcp", lab::server_dhcp_lab),
         ("wlab-srv-web", lab::server_web_lab),

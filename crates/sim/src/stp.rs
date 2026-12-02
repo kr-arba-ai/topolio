@@ -1,24 +1,29 @@
-//! Spanning tree, computed for the whole topology at once.
+//! Spanning tree (PVST+), computed for the whole topology at once.
 //!
 //! Real switches elect a root bridge and pick port roles by exchanging
-//! BPDUs. Here the topology already knows every switch and cable, so it
-//! computes the converged result directly whenever links change: same
-//! election rules (lowest bridge address is root, lowest path cost wins,
-//! ties broken by bridge address and port). The BPDUs switches send are
-//! only for show; classic STP's listening/learning delay is applied by
-//! each switch in [`Switch::set_stp`](crate::switch::Switch::set_stp).
+//! BPDUs, separately for every VLAN. Here the topology already knows every
+//! switch and cable, so it computes the converged result of each VLAN's
+//! tree directly whenever links or VLAN settings change: same election
+//! rules (lowest bridge priority, then lowest bridge address is root,
+//! lowest path cost wins, ties broken by bridge ID and port). The BPDUs
+//! switches send are only for show; classic STP's listening/learning delay
+//! is applied by each switch in
+//! [`Switch::set_stp`](crate::switch::Switch::set_stp).
 
 use crate::device::Node;
 use crate::switch::{PortRole, StpState};
 use crate::topology::{Endpoint, Topology};
 use crate::addr::MacAddr;
 use crate::DeviceId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Bridge priority (with VLAN id) and address: the lower one wins.
+type BridgeId = (u16, MacAddr);
 
 /// What a switch advertises: the root it believes in and its cost to it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Vector {
-    root: MacAddr,
+    root: BridgeId,
     cost: u32,
 }
 
@@ -34,15 +39,13 @@ impl Topology {
     /// classic STP forward delay (used when loading a saved topology).
     pub(crate) fn update_spanning_tree(&mut self, immediate: bool) -> bool {
         let now = self.now_ms();
-        let bridges: BTreeMap<DeviceId, MacAddr> = self
-            .devices
-            .values()
-            .filter_map(|d| match &d.node {
-                Node::Switch(s) => Some((d.id, s.bridge_mac)),
-                _ => None,
-            })
-            .collect();
-        if bridges.is_empty() {
+        let mut vlans: BTreeSet<u16> = BTreeSet::new();
+        for d in self.devices.values() {
+            if let Node::Switch(s) = &d.node {
+                vlans.extend(s.vlans.keys().copied());
+            }
+        }
+        if vlans.is_empty() {
             return false;
         }
         // EtherChannel bundles first: a bundle is one port for spanning tree.
@@ -52,15 +55,62 @@ impl Topology {
                 bundles_changed |= s.recompute_bundles(now);
             }
         }
-        let logical = |e: Endpoint| match self.devices.get(&e.device).map(|d| &d.node) {
-            Some(Node::Switch(s)) => Endpoint { device: e.device, iface: s.logical(e.iface) },
-            _ => e,
-        };
+        let mut per_switch: BTreeMap<DeviceId, BTreeMap<u16, StpState>> = BTreeMap::new();
+        for &vlan in &vlans {
+            for (id, state) in self.vlan_tree(vlan) {
+                per_switch.entry(id).or_default().insert(vlan, state);
+            }
+        }
 
-        let is_up = |e: Endpoint| self.iface(e).is_some_and(|i| i.oper_up);
+        let mut changed = bundles_changed;
+        for (id, states) in per_switch {
+            if let Some(Node::Switch(s)) = self.devices.get_mut(&id).map(|d| &mut d.node) {
+                let (switch_changed, actions) = s.set_stp(states, now, immediate);
+                changed |= switch_changed;
+                self.apply(id, actions);
+            }
+        }
+        if changed {
+            // A topology change is announced through the whole tree: every
+            // switch forgets the addresses it learned and, while the change
+            // is being announced, floods instead of learning again from
+            // frames that were still on the old path.
+            for dev in self.devices.values_mut() {
+                if let Node::Switch(s) = &mut dev.node {
+                    s.topology_change(now);
+                }
+            }
+        }
+        changed
+    }
+
+    /// The converged spanning tree of one VLAN: only switches that have the
+    /// VLAN take part, and only over cables whose ports both carry it.
+    fn vlan_tree(&self, vlan: u16) -> BTreeMap<DeviceId, StpState> {
+        let switch_of = |id: DeviceId| match self.devices.get(&id).map(|d| &d.node) {
+            Some(Node::Switch(s)) => Some(s),
+            _ => None,
+        };
+        let bridges: BTreeMap<DeviceId, BridgeId> = self
+            .devices
+            .values()
+            .filter_map(|d| match &d.node {
+                Node::Switch(s) if s.vlans.contains_key(&vlan) => Some((d.id, (s.bridge_priority(vlan), s.bridge_mac))),
+                _ => None,
+            })
+            .collect();
+        let logical = |e: Endpoint| match switch_of(e.device) {
+            Some(s) => Endpoint { device: e.device, iface: s.logical(e.iface) },
+            None => e,
+        };
+        let usable = |e: Endpoint| {
+            bridges.contains_key(&e.device)
+                && self.iface(e).is_some_and(|i| i.oper_up)
+                && switch_of(e.device).is_some_and(|s| s.switchports[e.iface].carries(vlan))
+        };
         let mut segments: Vec<Segment> = Vec::new();
         for l in self.links.values() {
-            if !(bridges.contains_key(&l.a.device) && bridges.contains_key(&l.b.device) && is_up(l.a) && is_up(l.b)) {
+            if !(usable(l.a) && usable(l.b)) {
                 continue;
             }
             let (a, b) = (logical(l.a), logical(l.b));
@@ -68,16 +118,13 @@ impl Topology {
                 segments.push(Segment { a, b });
             }
         }
-        let cost = |e: Endpoint| match self.devices.get(&e.device).map(|d| &d.node) {
-            Some(Node::Switch(s)) => s.port_cost(e.iface),
-            _ => 0,
-        };
+        let cost = |e: Endpoint| switch_of(e.device).map_or(0, |s| s.port_cost(e.iface));
 
         // Root election and path costs: every bridge starts out believing it
         // is the root and adopts a better offer from a neighbour until
         // nothing changes (a distance-vector computation).
         let mut best: BTreeMap<DeviceId, Vector> =
-            bridges.iter().map(|(&id, &mac)| (id, Vector { root: mac, cost: 0 })).collect();
+            bridges.iter().map(|(&id, &bid)| (id, Vector { root: bid, cost: 0 })).collect();
         loop {
             let mut changed = false;
             for seg in &segments {
@@ -120,7 +167,12 @@ impl Topology {
         let mut roles: BTreeMap<DeviceId, Vec<Option<PortRole>>> = BTreeMap::new();
         for &id in bridges.keys() {
             let ports = self.devices[&id].node.ports();
-            let initial = ports.iter().map(|p| p.oper_up.then_some(PortRole::Designated)).collect();
+            let carries = |p: usize| switch_of(id).is_some_and(|s| s.switchports[p].carries(vlan));
+            let initial = ports
+                .iter()
+                .enumerate()
+                .map(|(p, ifc)| (ifc.oper_up && carries(p)).then_some(PortRole::Designated))
+                .collect();
             roles.insert(id, initial);
         }
         for seg in &segments {
@@ -152,31 +204,20 @@ impl Topology {
             }
         }
 
-        let mut changed = bundles_changed;
+        let mut states = BTreeMap::new();
         for (id, roles) in roles {
-            let state = StpState {
-                root: best[&id].root,
-                root_cost: best[&id].cost,
-                root_port: root_port.get(&id).map(|e| e.iface),
-                roles,
-            };
-            if let Some(Node::Switch(s)) = self.devices.get_mut(&id).map(|d| &mut d.node) {
-                let (switch_changed, actions) = s.set_stp(state, now, immediate);
-                changed |= switch_changed;
-                self.apply(id, actions);
-            }
+            let root = best[&id].root;
+            states.insert(
+                id,
+                StpState {
+                    root_priority: root.0,
+                    root: root.1,
+                    root_cost: best[&id].cost,
+                    root_port: root_port.get(&id).map(|e| e.iface),
+                    roles,
+                },
+            );
         }
-        if changed {
-            // A topology change is announced through the whole tree: every
-            // switch forgets the addresses it learned and, while the change
-            // is being announced, floods instead of learning again from
-            // frames that were still on the old path.
-            for dev in self.devices.values_mut() {
-                if let Node::Switch(s) = &mut dev.node {
-                    s.topology_change(now);
-                }
-            }
-        }
-        changed
+        states
     }
 }

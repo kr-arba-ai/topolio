@@ -317,6 +317,15 @@ impl Router {
         self.rt.arp.clear();
     }
 
+    /// Layer 3 switch engine: keeps the interfaces ordered (routed ports
+    /// first, then SVIs by VLAN) and re-points routes after one was added
+    /// or removed.
+    pub fn sort_engine_interfaces(&mut self) {
+        let before: Vec<String> = self.interfaces.iter().map(|i| i.name.clone()).collect();
+        self.interfaces.sort_by_key(|i| (i.dot1q, i.name.clone()));
+        self.renumber(&before);
+    }
+
     /// A subinterface is up when its port is up, it is not shut down and it
     /// has a VLAN (`encapsulation dot1Q`). Called after link changes.
     pub fn refresh_subinterfaces(&mut self) {

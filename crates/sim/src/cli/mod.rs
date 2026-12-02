@@ -1,15 +1,28 @@
-//! IOS-style command line.
+//! IOS-style command line, shared by routers and switches.
 //!
-//! * [`parser`] holds the command grammar of every mode and matches input
-//!   against it (abbreviations, `?` help, Tab completion, error carets).
-//! * `commands` runs a parsed command on a [`Router`](crate::router::Router).
-//! * `show` renders the `show ...` outputs.
+//! * [`parser`] holds the command grammar of every platform and mode and
+//!   matches input against it (abbreviations, `?` help, Tab completion,
+//!   error carets).
+//! * `commands` runs the commands every IOS device has (modes, hostname,
+//!   interface shutdown/description, saving the config, ...).
+//! * `show` renders the common `show ...` outputs.
+//! * `router` and `switch` add the commands only that platform has.
+//!
+//! A device type opts in by implementing [`IosDevice`].
 
 mod commands;
 pub mod parser;
+mod router;
 mod show;
+mod switch;
 
-pub use commands::ConsoleOutcome;
+pub use commands::{console_complete, console_input, prompt};
+
+use crate::device::Action;
+use crate::interface::Interface;
+use parser::{Arg, Cmd};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CliMode {
@@ -20,9 +33,66 @@ pub enum CliMode {
     InterfaceConfig(usize),
 }
 
-#[derive(Debug, Default)]
-pub struct CliState {
+/// Which command set a device understands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Router,
+    Switch,
+}
+
+/// The parts of an IOS device the command line itself owns. Saved inline
+/// with the device (`hostname`, `startup_config`, `history` fields).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct IosShell {
+    pub hostname: String,
+    /// Saved with `write memory` / `copy running-config startup-config`.
+    #[serde(default)]
+    pub startup_config: Option<String>,
+    /// Lines typed at the console, oldest first, at most `HISTORY_LIMIT`.
+    #[serde(default)]
+    pub history: VecDeque<String>,
+    #[serde(skip)]
     pub mode: CliMode,
-    /// Console scroll-back so a newly opened console window shows history.
-    pub log: String,
+}
+
+impl IosShell {
+    pub fn new(hostname: &str) -> Self {
+        IosShell {
+            hostname: hostname.to_string(),
+            startup_config: None,
+            history: VecDeque::new(),
+            mode: CliMode::UserExec,
+        }
+    }
+}
+
+/// Implemented by every device with an IOS command line.
+pub trait IosDevice {
+    const PLATFORM: Platform;
+    /// Hostname restored by `no hostname`.
+    const DEFAULT_HOSTNAME: &'static str;
+
+    fn shell(&self) -> &IosShell;
+    fn shell_mut(&mut self) -> &mut IosShell;
+    fn ports(&self) -> &[Interface];
+    fn ports_mut(&mut self) -> &mut [Interface];
+
+    /// True while a command (ping) is running; input is ignored meanwhile.
+    fn is_busy(&self) -> bool {
+        false
+    }
+
+    /// Runs a command only this platform has.
+    fn run_own(&mut self, cmd: Cmd, args: &[Arg], now: u64, actions: &mut Vec<Action>);
+
+    /// Lines of `show running-config` inside an `interface` block.
+    fn config_iface_lines(&self, port: usize, out: &mut String);
+
+    /// Lines of `show running-config` after the interfaces.
+    fn config_global_lines(&self, out: &mut String);
+
+    fn show_version(&self) -> String;
+
+    /// A port was shut down or re-enabled.
+    fn port_config_changed(&mut self, _port: usize) {}
 }

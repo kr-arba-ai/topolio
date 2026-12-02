@@ -1,98 +1,22 @@
 //! Router data model and packet processing (ARP, IPv4 forwarding, ICMP, ping).
-//!
-//! A router never touches the topology directly. Every method returns a list
-//! of [`Action`]s ("send this frame out of port 1", "print this text",
-//! "wake me up in 2 s") and the topology carries them out. That keeps the
-//! device logic testable on its own and makes adding new device types easy.
+//! Its command line lives in `cli::router`.
 
 use crate::addr::{self, MacAddr};
-use crate::cli::CliState;
+use crate::cli::IosShell;
+use crate::device::{Action, Timer};
+use crate::interface::{make_ports, Interface};
 use crate::packet::*;
-use crate::LinkId;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 pub const ROUTER_MODEL: &str = "NR-1000";
 pub const ROUTER_PORT_COUNT: usize = 3;
 pub const PING_COUNT: u16 = 5;
-pub const PING_TIMEOUT_MS: u64 = 2000;
-pub const DEFAULT_HOSTNAME: &str = "Router";
-/// Commands remembered per device (saved with the topology).
-pub const HISTORY_LIMIT: usize = 100;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IfaceAddr {
-    pub ip: Ipv4Addr,
-    pub mask: Ipv4Addr,
-}
-
-impl IfaceAddr {
-    pub fn prefix_len(&self) -> u8 {
-        addr::mask_to_prefix(self.mask).unwrap_or(0)
-    }
-
-    pub fn network(&self) -> Ipv4Addr {
-        addr::network(self.ip, self.mask)
-    }
-
-    pub fn contains(&self, ip: Ipv4Addr) -> bool {
-        addr::network(ip, self.mask) == self.network()
-    }
-}
-
-/// The last link state announced on the console, so state changes print
-/// `%LINK-5-CHANGED` messages exactly once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum LinkReport {
-    #[default]
-    AdminDown,
-    Down,
-    Up,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Interface {
-    pub name: String,
-    pub mac: MacAddr,
-    pub addr: Option<IfaceAddr>,
-    /// `no shutdown` sets this. Router ports start shut down, as on real gear.
-    pub admin_up: bool,
-    pub description: Option<String>,
-    pub link: Option<LinkId>,
-    /// Physically up: cable present, right cable type, both ends enabled.
-    /// Derived by the topology, never saved.
-    #[serde(skip)]
-    pub oper_up: bool,
-    #[serde(skip)]
-    pub reported: LinkReport,
-}
-
-impl Interface {
-    fn new(name: String, mac: MacAddr) -> Self {
-        Interface {
-            name,
-            mac,
-            addr: None,
-            admin_up: false,
-            description: None,
-            link: None,
-            oper_up: false,
-            reported: LinkReport::AdminDown,
-        }
-    }
-
-    /// `GigabitEthernet0/1` -> `Gig0/1`, used for cable labels.
-    pub fn short_name(&self) -> String {
-        self.name.replace("GigabitEthernet", "Gig")
-    }
-}
-
-/// Splits `GigabitEthernet0/1` into (`GigabitEthernet`, `0/1`).
-pub fn split_iface_name(name: &str) -> (&str, &str) {
-    let at = name.find(|c: char| c.is_ascii_digit()).unwrap_or(name.len());
-    name.split_at(at)
-}
+/// How long ping waits for each reply, in simulated milliseconds. IOS
+/// prints "timeout is 2 seconds"; the simulation is slowed down so packets
+/// can be watched, so the real wait is longer to cover several hops.
+pub const PING_TIMEOUT_MS: u64 = 6000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RouteTarget {
@@ -143,24 +67,6 @@ pub struct ArpEntry {
     pub learned_at_ms: u64,
 }
 
-/// What a router asks the topology to do.
-#[derive(Debug)]
-pub enum Action {
-    Send { iface: usize, frame: Frame },
-    Console(String),
-    Schedule { delay_ms: u64, timer: Timer },
-    /// Interface/addressing config changed: link states must be re-evaluated.
-    ConfigChanged,
-    /// Prompt or busy state of the console changed.
-    ConsoleStateChanged,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum Timer {
-    /// Advance the running ping. `generation` lets stale timeouts be ignored.
-    PingStep { generation: u64 },
-}
-
 #[derive(Debug)]
 pub struct PingJob {
     pub target: Ipv4Addr,
@@ -178,23 +84,18 @@ pub struct PingJob {
 #[derive(Debug, Default)]
 pub struct RouterRuntime {
     pub arp: BTreeMap<Ipv4Addr, ArpEntry>,
-    pub cli: CliState,
     pub ping: Option<PingJob>,
     pub next_ping_id: u16,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Router {
-    pub hostname: String,
+    /// Hostname, saved config and command history.
+    #[serde(flatten)]
+    pub shell: IosShell,
     pub interfaces: Vec<Interface>,
     #[serde(default)]
     pub static_routes: Vec<StaticRoute>,
-    /// Saved with `write memory` / `copy running-config startup-config`.
-    #[serde(default)]
-    pub startup_config: Option<String>,
-    /// Lines typed at the console, oldest first, at most `HISTORY_LIMIT`.
-    #[serde(default)]
-    pub history: VecDeque<String>,
     #[serde(skip)]
     pub rt: RouterRuntime,
 }
@@ -207,35 +108,12 @@ enum SendOutcome {
 
 impl Router {
     pub fn new(mut next_mac: impl FnMut() -> MacAddr) -> Self {
-        let interfaces = (0..ROUTER_PORT_COUNT)
-            .map(|i| Interface::new(format!("GigabitEthernet0/{i}"), next_mac()))
-            .collect();
         Router {
-            hostname: DEFAULT_HOSTNAME.to_string(),
-            interfaces,
+            shell: IosShell::new("Router"),
+            interfaces: make_ports("GigabitEthernet0/", 0..ROUTER_PORT_COUNT, false, &mut next_mac),
             static_routes: Vec::new(),
-            startup_config: None,
-            history: VecDeque::new(),
             rt: RouterRuntime::default(),
         }
-    }
-
-    /// Accepts any unambiguous abbreviation: `g0/0`, `gig0/0`, `GigabitEthernet0/0`.
-    pub fn find_interface(&self, text: &str) -> Option<usize> {
-        let (kind, number) = split_iface_name(text);
-        if kind.is_empty() || number.is_empty() {
-            return None;
-        }
-        let kind = kind.to_ascii_lowercase();
-        self.interfaces.iter().position(|ifc| {
-            let (ikind, inum) = split_iface_name(&ifc.name);
-            ikind.to_ascii_lowercase().starts_with(&kind) && inum == number
-        })
-    }
-
-    /// True while a ping is running; the console ignores input meanwhile.
-    pub fn is_busy(&self) -> bool {
-        self.rt.ping.is_some()
     }
 
     pub fn owns_ip(&self, ip: Ipv4Addr) -> bool {
@@ -413,9 +291,7 @@ impl Router {
     }
 
     fn send_icmp_error(&mut self, original: &Ipv4Packet, kind: IcmpType, actions: &mut Vec<Action>) {
-        let echo = match &original.payload {
-            IpPayload::Icmp(m) => m,
-        };
+        let IpPayload::Icmp(echo) = &original.payload;
         // Never answer an ICMP error with another error.
         if echo.kind != IcmpType::EchoRequest {
             return;
@@ -488,8 +364,8 @@ impl Router {
 
     pub fn on_timer(&mut self, timer: Timer, now: u64) -> Vec<Action> {
         let mut actions = Vec::new();
-        match timer {
-            Timer::PingStep { generation } => self.ping_step(generation, now, &mut actions),
+        if let Timer::PingStep { generation } = timer {
+            self.ping_step(generation, now, &mut actions);
         }
         actions
     }
@@ -566,6 +442,15 @@ impl Router {
         });
     }
 
+    /// Ctrl+C (Ctrl+Shift+6 on real IOS): stop and print the summary.
+    pub fn abort_ping(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self.rt.ping.is_some() {
+            self.finish_ping(&mut actions);
+        }
+        actions
+    }
+
     fn finish_ping(&mut self, actions: &mut Vec<Action>) {
         let Some(job) = self.rt.ping.take() else { return };
         let percent = job.received as u32 * 100 / job.count as u32;
@@ -583,4 +468,13 @@ impl Router {
         actions.push(Action::Console(text));
         actions.push(Action::ConsoleStateChanged);
     }
+}
+
+pub fn boot_banner() -> String {
+    format!(
+        "NetSim {ROUTER_MODEL} router (simulated)\n\
+         IOS-style command line: interfaces, static routes, ARP, ICMP\n\n\
+         {ROUTER_PORT_COUNT} Gigabit Ethernet interfaces\n\n\n\
+         Press RETURN to get started!\n\n"
+    )
 }

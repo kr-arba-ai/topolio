@@ -1,0 +1,647 @@
+//! A PC: one network port, an IP configuration and a command prompt with
+//! `ping`, `tracert`, `ipconfig` and `arp`.
+//!
+//! Unlike a router, a PC holds packets while it resolves the next hop's MAC
+//! address (as real hosts do), so its first ping does not time out.
+//! Applications such as a web browser will plug in next to `Job`.
+
+use crate::addr::{self, MacAddr};
+use crate::device::{remember, Action, ConsoleOutcome, Timer};
+use crate::interface::{make_ports, IfaceAddr, Interface};
+use crate::packet::*;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write;
+use std::net::Ipv4Addr;
+
+pub const PC_MODEL: &str = "PC-1";
+pub const PING_COUNT: u32 = 4;
+/// Wait for each reply, in simulated milliseconds. Long because the
+/// simulation slows packets down so they can be watched.
+pub const REPLY_TIMEOUT_MS: u64 = 8000;
+/// Pause between pings after a reply.
+const PING_INTERVAL_MS: u64 = 500;
+pub const TRACERT_MAX_HOPS: u8 = 30;
+const TRACERT_PROBES: usize = 3;
+/// TTL of packets a PC sends (Windows default).
+const HOST_TTL: u8 = 128;
+/// Packets held while waiting for ARP replies.
+const PENDING_LIMIT: usize = 16;
+const PROMPT: &str = "C:\\>";
+
+#[derive(Debug)]
+pub struct PingJob {
+    pub target: Ipv4Addr,
+    /// `None` for `ping -t` (until Ctrl+C).
+    pub count: Option<u32>,
+    pub sent: u32,
+    pub received: u32,
+    pub id: u16,
+    /// (sequence number, sent at) of the echo we are waiting for.
+    pub awaiting: Option<(u16, u64)>,
+    pub rtts: Vec<u64>,
+}
+
+#[derive(Debug)]
+pub struct TraceJob {
+    pub target: Ipv4Addr,
+    pub id: u16,
+    pub hop: u8,
+    /// Round-trip times of this hop's probes so far; `None` = timed out.
+    pub probes: Vec<Option<u64>>,
+    /// Who answered this hop's probes.
+    pub responder: Option<Ipv4Addr>,
+    /// The answer said the destination is unreachable.
+    pub unreachable: bool,
+    /// The destination itself answered: this is the last hop.
+    pub reached: bool,
+    pub awaiting: Option<(u16, u64)>,
+    pub next_seq: u16,
+}
+
+/// A command that keeps running after Enter.
+#[derive(Debug)]
+pub enum Job {
+    Ping(PingJob),
+    Trace(TraceJob),
+}
+
+#[derive(Debug, Default)]
+pub struct PcRuntime {
+    pub arp: BTreeMap<Ipv4Addr, MacAddr>,
+    /// Packets waiting for the MAC address of their next hop.
+    pending: Vec<(Ipv4Addr, Ipv4Packet)>,
+    pub job: Option<Job>,
+    next_id: u16,
+    /// Bumped whenever the running job moves on, so stale timers are ignored.
+    generation: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Pc {
+    /// A single port, `FastEthernet0`. Its `addr` is the PC's IP address.
+    pub interfaces: Vec<Interface>,
+    #[serde(default)]
+    pub gateway: Option<Ipv4Addr>,
+    #[serde(default)]
+    pub history: VecDeque<String>,
+    #[serde(skip)]
+    pub rt: PcRuntime,
+}
+
+/// Why an IP configuration was refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum IpConfigError {
+    BadMask,
+    NetworkOrBroadcast,
+    GatewayElsewhere,
+    GatewayWithoutAddress,
+}
+
+impl IpConfigError {
+    /// Message for the IP configuration form.
+    pub fn message(&self) -> &'static str {
+        match self {
+            IpConfigError::BadMask => "서브넷 마스크가 올바르지 않습니다.",
+            IpConfigError::NetworkOrBroadcast => "네트워크 주소나 브로드캐스트 주소는 PC에 쓸 수 없습니다.",
+            IpConfigError::GatewayElsewhere => "기본 게이트웨이는 PC와 같은 네트워크에 있어야 합니다.",
+            IpConfigError::GatewayWithoutAddress => "기본 게이트웨이를 쓰려면 IP 주소가 필요합니다.",
+        }
+    }
+
+    /// Message for `ipconfig` in the command prompt.
+    fn console_message(&self) -> &'static str {
+        match self {
+            IpConfigError::BadMask => "Invalid subnet mask.",
+            IpConfigError::NetworkOrBroadcast => "Invalid IP address.",
+            IpConfigError::GatewayElsewhere | IpConfigError::GatewayWithoutAddress => "Invalid default gateway.",
+        }
+    }
+}
+
+impl Pc {
+    pub fn new(mut next_mac: impl FnMut() -> MacAddr) -> Self {
+        let interfaces = make_ports("FastEthernet", 0..1, true, &mut next_mac);
+        Pc { interfaces, gateway: None, history: VecDeque::new(), rt: PcRuntime::default() }
+    }
+
+    pub fn addr(&self) -> Option<IfaceAddr> {
+        self.interfaces[0].addr
+    }
+
+    /// Sets (or with `None`, clears) the IP configuration.
+    pub fn set_ip(&mut self, addr: Option<IfaceAddr>, gateway: Option<Ipv4Addr>) -> Result<(), IpConfigError> {
+        if let Some(a) = addr {
+            let prefix = match addr::mask_to_prefix(a.mask) {
+                Some(p) if p > 0 => p,
+                _ => return Err(IpConfigError::BadMask),
+            };
+            if prefix < 31 && (a.ip == a.network() || a.ip == addr::broadcast(a.ip, a.mask)) {
+                return Err(IpConfigError::NetworkOrBroadcast);
+            }
+        }
+        match (addr, gateway) {
+            (None, Some(_)) => return Err(IpConfigError::GatewayWithoutAddress),
+            (Some(a), Some(gw)) if !a.contains(gw) || gw == a.ip => return Err(IpConfigError::GatewayElsewhere),
+            _ => {}
+        }
+        self.interfaces[0].addr = addr;
+        self.gateway = gateway;
+        self.forget_neighbors();
+        Ok(())
+    }
+
+    pub fn forget_neighbors(&mut self) {
+        self.rt.arp.clear();
+        self.rt.pending.clear();
+    }
+
+    pub fn prompt(&self) -> String {
+        PROMPT.to_string()
+    }
+
+    // ----- command prompt ------------------------------------------------
+
+    pub fn console_input(&mut self, line: &str, now: u64) -> ConsoleOutcome {
+        let mut actions = Vec::new();
+        if self.rt.job.is_some() {
+            return ConsoleOutcome { actions, refill: None };
+        }
+        actions.push(Action::Console(format!("{PROMPT}{line}\n")));
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let Some(first) = words.first() {
+            remember(&mut self.history, line.trim());
+            let args = &words[1..];
+            match first.to_ascii_lowercase().as_str() {
+                "ping" => self.ping_command(args, now, &mut actions),
+                "tracert" => self.tracert_command(args, &mut actions),
+                "ipconfig" => self.ipconfig_command(args, &mut actions),
+                "arp" => self.arp_command(args, &mut actions),
+                "cls" => actions.push(Action::ClearConsole),
+                "help" | "?" => actions.push(Action::Console(HELP.into())),
+                _ => actions.push(Action::Console("Invalid Command.\n\n".into())),
+            }
+        }
+        actions.push(Action::ConsoleStateChanged);
+        ConsoleOutcome { actions, refill: None }
+    }
+
+    fn ping_command(&mut self, args: &[&str], now: u64, actions: &mut Vec<Action>) {
+        let mut count = Some(PING_COUNT);
+        let mut target = None;
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].to_ascii_lowercase().as_str() {
+                "-t" => count = None,
+                "-n" => {
+                    i += 1;
+                    match args.get(i).and_then(|n| n.parse::<u32>().ok()).filter(|n| *n > 0) {
+                        Some(n) => count = Some(n),
+                        None => return say(actions, "Bad value for option -n.\n\n"),
+                    }
+                }
+                word => match word.parse::<Ipv4Addr>() {
+                    Ok(ip) if target.is_none() => target = Some(ip),
+                    _ => return say(actions, &format!("Ping request could not find host {}. Please check the name and try again.\n\n", args[i])),
+                },
+            }
+            i += 1;
+        }
+        let Some(target) = target else {
+            return say(actions, "Usage: ping [-t] [-n count] target_ip\n\n");
+        };
+        say(actions, &format!("\nPinging {target} with 32 bytes of data:\n\n"));
+        self.rt.next_id = self.rt.next_id.wrapping_add(1);
+        self.rt.job = Some(Job::Ping(PingJob {
+            target,
+            count,
+            sent: 0,
+            received: 0,
+            id: self.rt.next_id,
+            awaiting: None,
+            rtts: Vec::new(),
+        }));
+        self.step(self.rt.generation, now, actions);
+    }
+
+    fn tracert_command(&mut self, args: &[&str], actions: &mut Vec<Action>) {
+        let target = match args {
+            [ip] => match ip.parse::<Ipv4Addr>() {
+                Ok(ip) => ip,
+                Err(_) => return say(actions, &format!("Unable to resolve target system name {ip}.\n\n")),
+            },
+            _ => return say(actions, "Usage: tracert target_ip\n\n"),
+        };
+        say(actions, &format!("\nTracing route to {target} over a maximum of {TRACERT_MAX_HOPS} hops: \n\n"));
+        self.rt.next_id = self.rt.next_id.wrapping_add(1);
+        self.rt.job = Some(Job::Trace(TraceJob {
+            target,
+            id: self.rt.next_id,
+            hop: 1,
+            probes: Vec::new(),
+            responder: None,
+            unreachable: false,
+            reached: false,
+            awaiting: None,
+            next_seq: 0,
+        }));
+        actions.push(Action::Schedule { delay_ms: 0, timer: Timer::PcStep { generation: self.rt.generation } });
+    }
+
+    fn ipconfig_command(&mut self, args: &[&str], actions: &mut Vec<Action>) {
+        match args {
+            [] => say(actions, &self.ipconfig_text(false)),
+            [flag] if flag.eq_ignore_ascii_case("/all") => say(actions, &self.ipconfig_text(true)),
+            // `ipconfig 192.168.1.10 255.255.255.0 [192.168.1.1]`, as in Packet Tracer.
+            [ip, mask, rest @ ..] if rest.len() <= 1 => {
+                let parsed = (ip.parse::<Ipv4Addr>(), mask.parse::<Ipv4Addr>());
+                let gateway = rest.first().map(|g| g.parse::<Ipv4Addr>());
+                let (Ok(ip), Ok(mask)) = parsed else {
+                    return say(actions, "Invalid IP address.\n\n");
+                };
+                let gateway = match gateway {
+                    None => None,
+                    Some(Ok(gw)) => Some(gw),
+                    Some(Err(_)) => return say(actions, "Invalid default gateway.\n\n"),
+                };
+                match self.set_ip(Some(IfaceAddr { ip, mask }), gateway) {
+                    Ok(()) => actions.push(Action::ConfigChanged),
+                    Err(e) => say(actions, &format!("{}\n\n", e.console_message())),
+                }
+            }
+            _ => say(actions, "Usage: ipconfig [/all] | ipconfig IP_address subnet_mask [default_gateway]\n\n"),
+        }
+    }
+
+    fn ipconfig_text(&self, all: bool) -> String {
+        let port = &self.interfaces[0];
+        let mut out = format!("\n{} Connection:(default port)\n\n", port.name);
+        if all {
+            let _ = writeln!(out, "   Physical Address................: {}", port.mac.to_string().to_uppercase());
+        }
+        let (ip, mask) = match port.addr {
+            Some(a) => (a.ip.to_string(), a.mask.to_string()),
+            None => ("0.0.0.0".into(), "0.0.0.0".into()),
+        };
+        let gateway = self.gateway.map(|g| g.to_string()).unwrap_or_else(|| "0.0.0.0".into());
+        let _ = writeln!(out, "   IPv4 Address....................: {ip}");
+        let _ = writeln!(out, "   Subnet Mask.....................: {mask}");
+        let _ = writeln!(out, "   Default Gateway.................: {gateway}");
+        out.push('\n');
+        out
+    }
+
+    fn arp_command(&mut self, args: &[&str], actions: &mut Vec<Action>) {
+        match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+            Some("-a") => {
+                if self.rt.arp.is_empty() {
+                    return say(actions, "No ARP Entries Found\n\n");
+                }
+                let ip = self.addr().map(|a| a.ip.to_string()).unwrap_or_default();
+                let mut out = format!("\nInterface: {ip} --- 0x1\n  Internet Address      Physical Address      Type\n");
+                for (ip, mac) in &self.rt.arp {
+                    let _ = writeln!(out, "  {:<22}{:<22}dynamic", ip.to_string(), mac.to_string());
+                }
+                out.push('\n');
+                say(actions, &out);
+            }
+            Some("-d") => self.rt.arp.clear(),
+            _ => say(actions, "Usage: arp -a | arp -d\n\n"),
+        }
+    }
+
+    /// Ctrl+C stops a running ping or tracert.
+    pub fn interrupt(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        match self.rt.job.take() {
+            Some(Job::Ping(job)) => {
+                // The echo still in flight counts as lost, as on Windows.
+                actions.push(Action::Console(ping_statistics(&job, job.sent)));
+                actions.push(Action::Console("Control-C\n^C\n".into()));
+            }
+            Some(Job::Trace(_)) => actions.push(Action::Console("^C\n".into())),
+            None => actions.push(Action::Console("^C\n".into())),
+        }
+        self.rt.generation += 1;
+        actions.push(Action::ConsoleStateChanged);
+        actions
+    }
+
+    // ----- running ping / tracert ----------------------------------------
+
+    pub fn on_timer(&mut self, timer: Timer, now: u64) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if let Timer::PcStep { generation } = timer {
+            self.step(generation, now, &mut actions);
+        }
+        actions
+    }
+
+    /// Moves the running job on: called when the previous probe was
+    /// answered or timed out.
+    fn step(&mut self, generation: u64, now: u64, actions: &mut Vec<Action>) {
+        if generation != self.rt.generation {
+            return;
+        }
+        self.rt.generation += 1;
+        let generation = self.rt.generation;
+        match self.rt.job.take() {
+            Some(Job::Ping(job)) => self.ping_step(job, generation, now, actions),
+            Some(Job::Trace(job)) => self.trace_step(job, generation, now, actions),
+            None => {}
+        }
+    }
+
+    fn ping_step(&mut self, mut job: PingJob, generation: u64, now: u64, actions: &mut Vec<Action>) {
+        if job.awaiting.take().is_some() {
+            say(actions, "Request timed out.\n");
+        }
+        if job.count.is_some_and(|c| job.sent >= c) {
+            say(actions, &ping_statistics(&job, job.sent));
+            actions.push(Action::ConsoleStateChanged);
+            return;
+        }
+        let seq = job.sent as u16;
+        job.sent += 1;
+        let echo = self.echo_request(job.target, job.id, seq, HOST_TTL);
+        let (target, id) = (job.target, job.id);
+        job.awaiting = Some((seq, now));
+        self.rt.job = Some(Job::Ping(job));
+
+        if self.addr().is_some_and(|a| a.ip == target) {
+            // Pinging ourselves never touches the wire.
+            self.icmp_response(target, IcmpMessage { kind: IcmpType::EchoReply, id, seq }, HOST_TTL, now, actions);
+            return;
+        }
+        let delay_ms = match echo.map(|e| self.send_ip(e, actions)) {
+            Some(true) => REPLY_TIMEOUT_MS,
+            _ => {
+                // No address or no gateway for this destination.
+                if let Some(Job::Ping(job)) = self.rt.job.as_mut() {
+                    job.awaiting = None;
+                }
+                say(actions, "PING: transmit failed. General failure. \n");
+                1000
+            }
+        };
+        actions.push(Action::Schedule { delay_ms, timer: Timer::PcStep { generation } });
+    }
+
+    fn trace_step(&mut self, mut job: TraceJob, generation: u64, now: u64, actions: &mut Vec<Action>) {
+        if job.awaiting.take().is_some() {
+            job.probes.push(None);
+        }
+        if job.probes.len() == TRACERT_PROBES {
+            say(actions, &trace_line(&job));
+            if job.reached || job.hop >= TRACERT_MAX_HOPS {
+                say(actions, "\nTrace complete.\n\n");
+                actions.push(Action::ConsoleStateChanged);
+                return;
+            }
+            job.hop += 1;
+            job.probes.clear();
+            job.responder = None;
+        }
+
+        let seq = job.next_seq;
+        job.next_seq = job.next_seq.wrapping_add(1);
+        let probe = self.echo_request(job.target, job.id, seq, job.hop);
+        job.awaiting = Some((seq, now));
+        let target = job.target;
+        self.rt.job = Some(Job::Trace(job));
+
+        let sent = probe.is_some_and(|p| self.send_ip(p, actions));
+        if !sent {
+            self.rt.job = None;
+            say(actions, &format!("  1     Transmit error: no route to {target}.\n\nTrace complete.\n\n"));
+            actions.push(Action::ConsoleStateChanged);
+            return;
+        }
+        actions.push(Action::Schedule { delay_ms: REPLY_TIMEOUT_MS, timer: Timer::PcStep { generation } });
+    }
+
+    fn echo_request(&self, target: Ipv4Addr, id: u16, seq: u16, ttl: u8) -> Option<Ipv4Packet> {
+        let src = self.addr()?.ip;
+        Some(Ipv4Packet {
+            src,
+            dst: target,
+            ttl,
+            payload: IpPayload::Icmp(IcmpMessage { kind: IcmpType::EchoRequest, id, seq }),
+        })
+    }
+
+    /// An answer to one of our probes arrived from `from`.
+    fn icmp_response(&mut self, from: Ipv4Addr, msg: IcmpMessage, ttl: u8, now: u64, actions: &mut Vec<Action>) {
+        let generation = self.rt.generation;
+        let delay_ms = match self.rt.job.as_mut() {
+            Some(Job::Ping(job)) => {
+                let Some((seq, sent_at)) = job.awaiting else { return };
+                if msg.id != job.id || msg.seq != seq {
+                    return;
+                }
+                job.awaiting = None;
+                job.received += 1;
+                let line = match msg.kind {
+                    IcmpType::EchoReply => {
+                        let rtt = now - sent_at;
+                        job.rtts.push(rtt);
+                        let time = if rtt == 0 { "<1ms".to_string() } else { format!("={rtt}ms") };
+                        format!("Reply from {from}: bytes=32 time{time} TTL={ttl}\n")
+                    }
+                    IcmpType::DestinationUnreachable => format!("Reply from {from}: Destination host unreachable.\n"),
+                    IcmpType::TimeExceeded => format!("Reply from {from}: TTL expired in transit.\n"),
+                    IcmpType::EchoRequest => return,
+                };
+                say(actions, &line);
+                PING_INTERVAL_MS
+            }
+            Some(Job::Trace(job)) => {
+                let Some((seq, sent_at)) = job.awaiting else { return };
+                if msg.id != job.id || msg.seq != seq {
+                    return;
+                }
+                job.awaiting = None;
+                job.probes.push(Some(now - sent_at));
+                job.responder.get_or_insert(from);
+                match msg.kind {
+                    IcmpType::EchoReply => job.reached = true,
+                    IcmpType::DestinationUnreachable => {
+                        job.reached = true;
+                        job.unreachable = true;
+                    }
+                    _ => {}
+                }
+                0
+            }
+            None => return,
+        };
+        actions.push(Action::Schedule { delay_ms, timer: Timer::PcStep { generation } });
+    }
+
+    // ----- network -------------------------------------------------------
+
+    pub fn receive(&mut self, port: usize, frame: Frame, now: u64) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let Some(ifc) = self.interfaces.get(port) else { return actions };
+        if !ifc.oper_up || (frame.dst != ifc.mac && !frame.dst.is_broadcast()) {
+            return actions;
+        }
+        let Some(own) = ifc.addr else { return actions };
+        match frame.payload {
+            FramePayload::Arp(arp) => self.handle_arp(own, arp, &mut actions),
+            FramePayload::Ipv4(pkt) if pkt.dst == own.ip => self.handle_ipv4(pkt, now, &mut actions),
+            FramePayload::Ipv4(_) => {}
+        }
+        actions
+    }
+
+    fn handle_arp(&mut self, own: IfaceAddr, arp: ArpPacket, actions: &mut Vec<Action>) {
+        let for_us = arp.target_ip == own.ip;
+        if for_us || self.rt.arp.contains_key(&arp.sender_ip) {
+            self.rt.arp.insert(arp.sender_ip, arp.sender_mac);
+        }
+        if !for_us {
+            return;
+        }
+        let mac = self.interfaces[0].mac;
+        if arp.op == ArpOp::Request {
+            actions.push(Action::Send {
+                iface: 0,
+                frame: Frame {
+                    src: mac,
+                    dst: arp.sender_mac,
+                    payload: FramePayload::Arp(ArpPacket {
+                        op: ArpOp::Reply,
+                        sender_mac: mac,
+                        sender_ip: own.ip,
+                        target_mac: arp.sender_mac,
+                        target_ip: arp.sender_ip,
+                    }),
+                },
+            });
+        }
+        // Send what was waiting for this neighbour.
+        let (ready, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.rt.pending).into_iter().partition(|(hop, _)| *hop == arp.sender_ip);
+        self.rt.pending = waiting;
+        for (_, pkt) in ready {
+            actions.push(Action::Send {
+                iface: 0,
+                frame: Frame { src: mac, dst: arp.sender_mac, payload: FramePayload::Ipv4(pkt) },
+            });
+        }
+    }
+
+    fn handle_ipv4(&mut self, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
+        let IpPayload::Icmp(msg) = pkt.payload;
+        match msg.kind {
+            IcmpType::EchoRequest => {
+                let reply = Ipv4Packet {
+                    src: pkt.dst,
+                    dst: pkt.src,
+                    ttl: HOST_TTL,
+                    payload: IpPayload::Icmp(IcmpMessage { kind: IcmpType::EchoReply, id: msg.id, seq: msg.seq }),
+                };
+                self.send_ip(reply, actions);
+            }
+            _ => self.icmp_response(pkt.src, msg, pkt.ttl, now, actions),
+        }
+    }
+
+    /// Sends a packet to its destination (same network) or the default
+    /// gateway. Returns false when there is no way to send it.
+    fn send_ip(&mut self, pkt: Ipv4Packet, actions: &mut Vec<Action>) -> bool {
+        let Some(own) = self.addr() else { return false };
+        let next_hop = if own.contains(pkt.dst) {
+            pkt.dst
+        } else {
+            match self.gateway {
+                Some(gw) => gw,
+                None => return false,
+            }
+        };
+        let mac = self.interfaces[0].mac;
+        if let Some(&dst) = self.rt.arp.get(&next_hop) {
+            actions.push(Action::Send { iface: 0, frame: Frame { src: mac, dst, payload: FramePayload::Ipv4(pkt) } });
+            return true;
+        }
+
+        let already_asking = self.rt.pending.iter().any(|(hop, _)| *hop == next_hop);
+        if self.rt.pending.len() >= PENDING_LIMIT {
+            self.rt.pending.remove(0);
+        }
+        self.rt.pending.push((next_hop, pkt));
+        if !already_asking {
+            actions.push(Action::Send {
+                iface: 0,
+                frame: Frame {
+                    src: mac,
+                    dst: MacAddr::BROADCAST,
+                    payload: FramePayload::Arp(ArpPacket {
+                        op: ArpOp::Request,
+                        sender_mac: mac,
+                        sender_ip: own.ip,
+                        target_mac: MacAddr::ZERO,
+                        target_ip: next_hop,
+                    }),
+                },
+            });
+        }
+        true
+    }
+}
+
+fn say(actions: &mut Vec<Action>, text: &str) {
+    actions.push(Action::Console(text.to_string()));
+}
+
+fn ping_statistics(job: &PingJob, sent: u32) -> String {
+    let lost = sent.saturating_sub(job.received);
+    let percent = (lost * 100).checked_div(sent).unwrap_or(0);
+    let mut out = format!(
+        "\nPing statistics for {}:\n    Packets: Sent = {sent}, Received = {}, Lost = {lost} ({percent}% loss),\n",
+        job.target, job.received
+    );
+    if !job.rtts.is_empty() {
+        let min = job.rtts.iter().min().copied().unwrap_or(0);
+        let max = job.rtts.iter().max().copied().unwrap_or(0);
+        let avg = job.rtts.iter().sum::<u64>() / job.rtts.len() as u64;
+        let _ = write!(
+            out,
+            "Approximate round trip times in milli-seconds:\n    Minimum = {min}ms, Maximum = {max}ms, Average = {avg}ms\n"
+        );
+    }
+    out.push('\n');
+    out
+}
+
+fn trace_line(job: &TraceJob) -> String {
+    let cols: String = job
+        .probes
+        .iter()
+        .map(|p| match p {
+            Some(ms) => format!("{:<10}", format!("{ms} ms")),
+            None => format!("{:<10}", "*"),
+        })
+        .collect();
+    let who = match (job.responder, job.unreachable) {
+        (Some(ip), true) => format!("{ip} reports: Destination host unreachable."),
+        (Some(ip), false) => ip.to_string(),
+        (None, _) => "Request timed out.".to_string(),
+    };
+    format!("{:>3}   {cols}{who}\n", job.hop)
+}
+
+const HELP: &str = "\nAvailable Commands:\n\
+  ?          Display the list of available commands\n\
+  arp        Display the arp table (arp -a) or clear it (arp -d)\n\
+  cls        Clear the screen\n\
+  help       Display the list of available commands\n\
+  ipconfig   Display or set the IP configuration\n\
+  ping       Send echo messages\n\
+  tracert    Trace route to destination\n\n\
+Press Ctrl+C to stop a running ping or tracert.\n\n";
+
+pub fn boot_banner() -> String {
+    "NetSim PC Command Line 1.0\nType help to list the available commands.\n\n".to_string()
+}

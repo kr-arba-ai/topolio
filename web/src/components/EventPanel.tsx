@@ -109,7 +109,7 @@ export function EventPanel() {
             ))}
           </tbody>
         </table>
-        {visible.length === 0 && <p className="events-empty">라우터끼리 ping을 보내면 여기에 패킷이 쌓여요.</p>}
+        {visible.length === 0 && <p className="events-empty">장치끼리 ping을 보내면 여기에 패킷이 쌓여요.</p>}
       </div>
 
       {selected && (

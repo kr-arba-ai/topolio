@@ -2,7 +2,8 @@
 //!
 //! Clients only ever see these view types, never the engine's internals.
 
-use crate::topology::{CableType, DeviceKind, Topology};
+use crate::device::{DeviceKind, Node};
+use crate::topology::{CableType, Topology};
 use crate::{DeviceId, LinkId};
 use serde::Serialize;
 
@@ -23,6 +24,8 @@ pub struct DeviceView {
     pub x: f64,
     pub y: f64,
     pub interfaces: Vec<InterfaceView>,
+    /// PCs only: the default gateway.
+    pub gateway: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -37,6 +40,8 @@ pub struct InterfaceView {
     pub description: Option<String>,
     pub admin_up: bool,
     pub oper_up: bool,
+    /// Blocked by spanning tree (switch ports).
+    pub blocking: bool,
     pub link: Option<LinkId>,
 }
 
@@ -56,6 +61,8 @@ pub struct LinkEndView {
     pub name: String,
     pub short_name: String,
     pub up: bool,
+    /// Blocked by spanning tree: drawn amber, like Packet Tracer.
+    pub blocking: bool,
 }
 
 impl Topology {
@@ -65,15 +72,19 @@ impl Topology {
             .values()
             .map(|d| DeviceView {
                 id: d.id,
-                kind: d.kind,
+                kind: d.kind(),
                 model: d.model.clone(),
                 name: d.name.clone(),
-                hostname: d.router.hostname.clone(),
+                hostname: d.node.hostname().unwrap_or(&d.name).to_string(),
                 x: d.x,
                 y: d.y,
+                gateway: match &d.node {
+                    Node::Pc(pc) => pc.gateway.map(|g| g.to_string()),
+                    _ => None,
+                },
                 interfaces: d
-                    .router
-                    .interfaces
+                    .node
+                    .ports()
                     .iter()
                     .enumerate()
                     .map(|(index, i)| InterfaceView {
@@ -87,6 +98,7 @@ impl Topology {
                         description: i.description.clone(),
                         admin_up: i.admin_up,
                         oper_up: i.oper_up,
+                        blocking: i.blocking,
                         link: i.link,
                     })
                     .collect(),
@@ -105,6 +117,7 @@ impl Topology {
                         name: ifc.map(|i| i.name.clone()).unwrap_or_default(),
                         short_name: ifc.map(|i| i.short_name()).unwrap_or_default(),
                         up: ifc.is_some_and(|i| i.oper_up),
+                        blocking: ifc.is_some_and(|i| i.blocking),
                     }
                 };
                 let (a, b) = (end(l.a), end(l.b));

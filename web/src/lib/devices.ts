@@ -1,0 +1,24 @@
+import type { DeviceKind } from '../api/protocol';
+
+/** How each device type looks and is described in the editor. */
+export const DEVICE_INFO: Record<DeviceKind, { icon: string; label: string; title: string }> = {
+  router: { icon: 'router', label: '라우터', title: '라우터 NR-1000 (기가비트 이더넷 3포트)' },
+  switch: { icon: 'device_hub', label: '스위치', title: '스위치 NS-2400 (패스트 이더넷 24포트 + 기가비트 2포트)' },
+  pc: { icon: 'desktop_windows', label: 'PC', title: 'PC (패스트 이더넷 1포트)' },
+};
+
+export const DEVICE_KINDS = Object.keys(DEVICE_INFO) as DeviceKind[];
+
+export function isDeviceKind(value: string): value is DeviceKind {
+  return value in DEVICE_INFO;
+}
+
+/** The mask a host gets by default for an address (A: /8, B: /16, C: /24). */
+export function classfulMask(ip: string): string {
+  const first = Number(ip.split('.')[0]);
+  if (!Number.isInteger(first)) return '';
+  if (first < 128) return '255.0.0.0';
+  if (first < 192) return '255.255.0.0';
+  if (first < 224) return '255.255.255.0';
+  return '';
+}

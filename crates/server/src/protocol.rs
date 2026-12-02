@@ -17,6 +17,10 @@ pub enum ClientMsg {
     ConsoleOpen { device: DeviceId },
     ConsoleInput { device: DeviceId, line: String },
     ConsoleComplete { device: DeviceId, line: String },
+    /// Ctrl+C: stop a running ping or tracert.
+    ConsoleBreak { device: DeviceId },
+    /// A PC's IP configuration form. Empty strings clear a field.
+    SetPcIp { device: DeviceId, ip: String, mask: String, gateway: String },
     Save,
 }
 
@@ -26,6 +30,7 @@ pub enum ServerMsg {
     Hello { user: User, workspace: String, topology: String, link_delay_ms: u64 },
     Snapshot { topology: TopologyView },
     Console { device: DeviceId, text: String },
+    ConsoleClear { device: DeviceId },
     ConsoleState { device: DeviceId, prompt: String, busy: bool },
     ConsoleSnapshot { device: DeviceId, text: String, prompt: String, busy: bool, history: Vec<String> },
     Completion { device: DeviceId, line: String },

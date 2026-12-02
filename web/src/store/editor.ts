@@ -4,6 +4,7 @@ import type {
   CableChoice,
   ClientMsg,
   DeviceId,
+  DeviceKind,
   Endpoint,
   LinkId,
   PacketEvent,
@@ -16,7 +17,7 @@ import type {
 export type Tool =
   | { kind: 'select' }
   | { kind: 'delete' }
-  | { kind: 'place'; device: 'router' }
+  | { kind: 'place'; device: DeviceKind }
   | { kind: 'cable'; cable: CableChoice; from?: Endpoint };
 
 export type Selection = { kind: 'device'; id: DeviceId } | { kind: 'link'; id: LinkId } | null;
@@ -36,7 +37,8 @@ export interface ConsoleWindow {
   x: number;
   y: number;
   z: number;
-  tab: 'cli' | 'interfaces';
+  /** `cli` is the IOS command line or the PC command prompt. */
+  tab: 'cli' | 'interfaces' | 'ipconfig';
 }
 
 /** Events kept in the list; older ones are dropped. */
@@ -150,6 +152,9 @@ export const useEditor = create<EditorState>()((set, get) => ({
       case 'console':
         updateConsole(msg.device, (c) => ({ ...c, text: trimText(c.text + msg.text) }));
         break;
+      case 'console_clear':
+        updateConsole(msg.device, (c) => ({ ...c, text: '' }));
+        break;
       case 'console_state':
         updateConsole(msg.device, (c) => ({ ...c, prompt: msg.prompt, busy: msg.busy }));
         break;
@@ -212,14 +217,17 @@ export const useEditor = create<EditorState>()((set, get) => ({
   selectEvent: (selectedEventId) => set({ selectedEventId }),
 
   openConsole: (device) => {
-    const { windows } = get();
+    const { windows, topology } = get();
     if (windows.some((w) => w.device === device)) {
       get().focusConsole(device);
       return;
     }
     const offset = windows.length * 28;
     const z = topZ(windows) + 1;
-    set({ windows: [...windows, { device, x: 120 + offset, y: 90 + offset, z, tab: 'cli' }] });
+    // A new PC usually needs an address first, like Packet Tracer's desktop.
+    const isPc = topology?.devices.find((d) => d.id === device)?.kind === 'pc';
+    const tab = isPc ? 'ipconfig' : 'cli';
+    set({ windows: [...windows, { device, x: 120 + offset, y: 90 + offset, z, tab }] });
     get().send({ type: 'console_open', device });
   },
 

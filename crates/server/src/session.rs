@@ -7,7 +7,8 @@
 use crate::domain::TopologyKey;
 use crate::protocol::{ClientMsg, ServerMsg};
 use crate::store::TopologyStore;
-use netsim_sim::{DeviceKind, SimEvent, Topology};
+use netsim_sim::{SimEvent, Topology};
+use std::net::Ipv4Addr;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -71,8 +72,8 @@ impl Session {
 
         let topo = &mut state.topology;
         match msg {
-            ClientMsg::AddDevice { kind: DeviceKind::Router, x, y } => {
-                topo.add_router(x, y);
+            ClientMsg::AddDevice { kind, x, y } => {
+                topo.add_device(kind, x, y);
             }
             ClientMsg::MoveDevice { id, x, y } => topo.move_device(id, x, y),
             ClientMsg::DeleteDevice { id } => topo.delete_device(id),
@@ -104,6 +105,20 @@ impl Session {
                 changed = false;
                 if let Some(line) = topo.console_complete(device, &line) {
                     replies.push(ServerMsg::Completion { device, line });
+                }
+            }
+            ClientMsg::ConsoleBreak { device } => {
+                changed = false;
+                topo.console_interrupt(device);
+            }
+            ClientMsg::SetPcIp { device, ip, mask, gateway } => {
+                let result = parse_optional_ip(&ip, "IP 주소")
+                    .and_then(|ip| Ok((ip, parse_optional_ip(&mask, "서브넷 마스크")?)))
+                    .and_then(|(ip, mask)| Ok((ip, mask, parse_optional_ip(&gateway, "기본 게이트웨이")?)))
+                    .and_then(|(ip, mask, gateway)| topo.set_pc_ip(device, ip, mask, gateway));
+                if let Err(message) = result {
+                    replies.push(ServerMsg::Error { message });
+                    changed = false;
                 }
             }
             ClientMsg::Save => {
@@ -146,6 +161,7 @@ impl Session {
         for event in state.topology.drain_events() {
             let msg = match event {
                 SimEvent::Console { device, text } => ServerMsg::Console { device, text },
+                SimEvent::ConsoleClear { device } => ServerMsg::ConsoleClear { device },
                 SimEvent::ConsoleState { device, prompt, busy } => ServerMsg::ConsoleState { device, prompt, busy },
                 SimEvent::Packet(p) => ServerMsg::Packet(p),
             };
@@ -167,6 +183,15 @@ impl Session {
             Err(e) => tracing::error!("cannot encode message: {e}"),
         }
     }
+}
+
+/// Empty means "not set"; anything else must be a dotted IPv4 address.
+fn parse_optional_ip(text: &str, field: &str) -> Result<Option<Ipv4Addr>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    text.parse().map(Some).map_err(|_| format!("{field} 형식이 올바르지 않습니다: {text}"))
 }
 
 /// All topologies currently loaded in memory.

@@ -1,37 +1,42 @@
 //! A topology: devices, cables between them, and the simulated clock.
 
 use crate::addr::MacAddr;
+use crate::device::{Action, DeviceKind, Node, Timer};
 use crate::events::{PacketEvent, SimEvent};
+use crate::interface::{IfaceAddr, Interface, LinkReport};
 use crate::packet::Frame;
-use crate::router::{Action, LinkReport, Router, Timer, ROUTER_MODEL};
+use crate::pc::{Pc, PC_MODEL};
+use crate::router::{Router, ROUTER_MODEL};
+use crate::switch::{Switch, SWITCH_MODEL};
 use crate::{DeviceId, LinkId};
+use std::net::Ipv4Addr;
 use serde::{Deserialize, Serialize};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
 
 /// Time a frame takes to cross a cable. Deliberately slow so packet
 /// movement is visible; ping round-trip times are reported in this scale.
-pub const LINK_DELAY_MS: u64 = 400;
+pub const LINK_DELAY_MS: u64 = 300;
 const CONSOLE_LOG_LIMIT: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceKind {
-    Router,
-}
-
-/// A device on the canvas. Phase 1 only has routers; switches and PCs will
-/// add their own state next to `router` (or replace it with an enum).
+/// A device on the canvas.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Device {
     pub id: DeviceId,
-    pub kind: DeviceKind,
     pub model: String,
     /// Canvas label ("Router0"). Independent from the configured hostname.
     pub name: String,
     pub x: f64,
     pub y: f64,
-    pub router: Router,
+    /// The type-specific part, saved as a `router`, `switch` or `pc` field.
+    #[serde(flatten)]
+    pub node: Node,
+}
+
+impl Device {
+    pub fn kind(&self) -> DeviceKind {
+        self.node.kind()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +132,8 @@ struct Runtime {
     next_packet_id: u64,
     events: Vec<SimEvent>,
     dirty: bool,
+    /// Console scroll-back per device, so a newly opened window shows it.
+    consoles: BTreeMap<DeviceId, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -158,7 +165,7 @@ impl Topology {
     pub fn after_load(&mut self) {
         self.update_link_states(false);
         for id in self.devices.keys().copied().collect::<Vec<_>>() {
-            self.console_write(id, boot_banner());
+            self.console_write(id, self.devices[&id].node.boot_banner());
         }
         self.rt.dirty = false;
     }
@@ -169,24 +176,29 @@ impl Topology {
 
     // ----- editing -------------------------------------------------------
 
-    pub fn add_router(&mut self, x: f64, y: f64) -> DeviceId {
+    pub fn add_device(&mut self, kind: DeviceKind, x: f64, y: f64) -> DeviceId {
         let id = self.next_device_id;
         self.next_device_id += 1;
 
         let mut counter = self.next_mac;
-        let router = Router::new(|| {
+        let next_mac = || {
             counter += 1;
             MacAddr::from_counter(counter)
-        });
+        };
+        let (node, model, prefix) = match kind {
+            DeviceKind::Router => (Node::Router(Router::new(next_mac)), ROUTER_MODEL, "Router"),
+            DeviceKind::Switch => (Node::Switch(Switch::new(next_mac)), SWITCH_MODEL, "Switch"),
+            DeviceKind::Pc => (Node::Pc(Pc::new(next_mac)), PC_MODEL, "PC"),
+        };
         self.next_mac = counter;
 
-        let name = self.free_name("Router");
-        self.devices.insert(
-            id,
-            Device { id, kind: DeviceKind::Router, model: ROUTER_MODEL.into(), name, x, y, router },
-        );
-        self.console_write(id, boot_banner());
+        let name = self.free_name(prefix);
+        let banner = node.boot_banner();
+        self.devices.insert(id, Device { id, model: model.into(), name, x, y, node });
+        self.console_write(id, banner);
         self.rt.dirty = true;
+        // A new switch takes part in spanning tree right away.
+        self.update_link_states(false);
         id
     }
 
@@ -212,7 +224,9 @@ impl Topology {
             self.delete_link(link);
         }
         if self.devices.remove(&id).is_some() {
+            self.rt.consoles.remove(&id);
             self.rt.dirty = true;
+            self.update_link_states(true);
         }
     }
 
@@ -256,11 +270,12 @@ impl Topology {
         self.update_link_states(true);
     }
 
-    /// Devices of the same class (router↔router) need a crossover cable,
-    /// different classes (router↔switch) a straight-through one.
+    /// Devices of the same class need a crossover cable, different classes
+    /// a straight-through one. Routers and PCs are one class (their ports
+    /// transmit on the same pins), switches the other.
     fn correct_cable(&self, a: DeviceId, b: DeviceId) -> CableType {
-        let kind = |id| self.devices.get(&id).map(|d| d.kind);
-        if kind(a) == kind(b) {
+        let is_switch = |id| self.devices.get(&id).is_some_and(|d| d.kind() == DeviceKind::Switch);
+        if is_switch(a) == is_switch(b) {
             CableType::Crossover
         } else {
             CableType::Straight
@@ -276,30 +291,60 @@ impl Topology {
     /// Returns the text to put back in the input box after `?` help.
     pub fn console_input(&mut self, device: DeviceId, line: &str) -> Option<String> {
         let now = self.rt.now_ms;
-        let outcome = self.devices.get_mut(&device)?.router.console_input(line, now);
+        let outcome = self.devices.get_mut(&device)?.node.console_input(line, now);
         self.apply(device, outcome.actions);
         self.emit_console_state(device);
         outcome.refill
     }
 
     pub fn console_complete(&self, device: DeviceId, line: &str) -> Option<String> {
-        self.devices.get(&device)?.router.console_complete(line)
+        self.devices.get(&device)?.node.console_complete(line)
+    }
+
+    /// Ctrl+C in a console window.
+    pub fn console_interrupt(&mut self, device: DeviceId) {
+        let Some(dev) = self.devices.get_mut(&device) else { return };
+        let actions = dev.node.interrupt();
+        self.apply(device, actions);
     }
 
     /// Everything a console window needs when it opens.
     pub fn console_snapshot(&self, device: DeviceId) -> Option<ConsoleSnapshot> {
-        let r = &self.devices.get(&device)?.router;
+        let node = &self.devices.get(&device)?.node;
         Some(ConsoleSnapshot {
-            text: r.rt.cli.log.clone(),
-            prompt: r.prompt(),
-            busy: r.is_busy(),
-            history: r.history.iter().cloned().collect(),
+            text: self.rt.consoles.get(&device).cloned().unwrap_or_default(),
+            prompt: node.prompt(),
+            busy: node.is_busy(),
+            history: node.history().iter().cloned().collect(),
         })
     }
 
+    /// Sets a PC's IP address, mask and default gateway (all `None` clears it).
+    pub fn set_pc_ip(
+        &mut self,
+        device: DeviceId,
+        ip: Option<Ipv4Addr>,
+        mask: Option<Ipv4Addr>,
+        gateway: Option<Ipv4Addr>,
+    ) -> Result<(), String> {
+        let Some(Node::Pc(pc)) = self.devices.get_mut(&device).map(|d| &mut d.node) else {
+            return Err("PC가 아닙니다.".into());
+        };
+        let addr = match (ip, mask) {
+            (Some(ip), Some(mask)) => Some(IfaceAddr { ip, mask }),
+            (None, None) => None,
+            _ => return Err("IP 주소와 서브넷 마스크를 함께 입력하세요.".into()),
+        };
+        pc.set_ip(addr, gateway).map_err(|e| e.message().to_string())?;
+        self.rt.dirty = true;
+        Ok(())
+    }
+
     fn console_write(&mut self, device: DeviceId, text: String) {
-        let Some(dev) = self.devices.get_mut(&device) else { return };
-        let log = &mut dev.router.rt.cli.log;
+        if !self.devices.contains_key(&device) {
+            return;
+        }
+        let log = self.rt.consoles.entry(device).or_default();
         log.push_str(&text);
         if log.len() > CONSOLE_LOG_LIMIT {
             let mut cut = log.len() - CONSOLE_LOG_LIMIT;
@@ -311,9 +356,14 @@ impl Topology {
         self.rt.events.push(SimEvent::Console { device, text });
     }
 
+    fn console_clear(&mut self, device: DeviceId) {
+        self.rt.consoles.remove(&device);
+        self.rt.events.push(SimEvent::ConsoleClear { device });
+    }
+
     fn emit_console_state(&mut self, device: DeviceId) {
         let Some(dev) = self.devices.get(&device) else { return };
-        let (prompt, busy) = (dev.router.prompt(), dev.router.is_busy());
+        let (prompt, busy) = (dev.node.prompt(), dev.node.is_busy());
         self.rt.events.push(SimEvent::ConsoleState { device, prompt, busy });
     }
 
@@ -356,12 +406,12 @@ impl Topology {
                     return;
                 }
                 let Some(dev) = self.devices.get_mut(&to.device) else { return };
-                let actions = dev.router.receive(to.iface, frame, now);
+                let actions = dev.node.receive(to.iface, frame, now);
                 self.apply(to.device, actions);
             }
             Task::Timer { device, timer } => {
                 let Some(dev) = self.devices.get_mut(&device) else { return };
-                let actions = dev.router.on_timer(timer, now);
+                let actions = dev.node.on_timer(timer, now);
                 self.apply(device, actions);
             }
         }
@@ -372,6 +422,7 @@ impl Topology {
             match action {
                 Action::Send { iface, frame } => self.transmit(Endpoint { device, iface }, frame),
                 Action::Console(text) => self.console_write(device, text),
+                Action::ClearConsole => self.console_clear(device),
                 Action::Schedule { delay_ms, timer } => self.schedule(delay_ms, Task::Timer { device, timer }),
                 Action::ConfigChanged => {
                     self.rt.dirty = true;
@@ -408,20 +459,21 @@ impl Topology {
 
     // ----- link state ----------------------------------------------------
 
-    pub(crate) fn iface(&self, end: Endpoint) -> Option<&crate::router::Interface> {
-        self.devices.get(&end.device)?.router.interfaces.get(end.iface)
+    pub(crate) fn iface(&self, end: Endpoint) -> Option<&Interface> {
+        self.devices.get(&end.device)?.node.ports().get(end.iface)
     }
 
-    fn iface_mut(&mut self, end: Endpoint) -> Option<&mut crate::router::Interface> {
-        self.devices.get_mut(&end.device)?.router.interfaces.get_mut(end.iface)
+    fn iface_mut(&mut self, end: Endpoint) -> Option<&mut Interface> {
+        self.devices.get_mut(&end.device)?.node.ports_mut().get_mut(end.iface)
     }
 
     /// Re-derives which ports are up and, when `announce` is set, prints
     /// `%LINK` / `%LINEPROTO` messages on consoles whose ports changed.
+    /// Then recomputes spanning tree.
     fn update_link_states(&mut self, announce: bool) {
         let mut wanted = Vec::new();
         for dev in self.devices.values() {
-            for (i, ifc) in dev.router.interfaces.iter().enumerate() {
+            for (i, ifc) in dev.node.ports().iter().enumerate() {
                 let here = Endpoint { device: dev.id, iface: i };
                 let up = ifc.admin_up
                     && ifc.link.and_then(|l| self.links.get(&l)).is_some_and(|link| {
@@ -438,7 +490,8 @@ impl Topology {
         let mut messages = Vec::new();
         for (end, up) in wanted {
             let Some(dev) = self.devices.get_mut(&end.device) else { continue };
-            let ifc = &mut dev.router.interfaces[end.iface];
+            let speaks = dev.node.announces_link_changes();
+            let ifc = &mut dev.node.ports_mut()[end.iface];
             if ifc.oper_up != up {
                 self.rt.dirty = true;
             }
@@ -449,17 +502,20 @@ impl Topology {
                 (true, false) => LinkReport::Down,
             };
             if report != ifc.reported {
-                if announce {
+                if announce && speaks {
                     messages.push((end.device, link_change_message(&ifc.name, ifc.reported, report)));
                 }
                 ifc.reported = report;
             }
             if !up {
-                dev.router.forget_arp_on(end.iface);
+                dev.node.port_went_down(end.iface);
             }
         }
         for (device, text) in messages {
             self.console_write(device, text);
+        }
+        if self.update_spanning_tree() {
+            self.rt.dirty = true;
         }
     }
 }
@@ -478,15 +534,6 @@ fn link_change_message(name: &str, from: LinkReport, to: LinkReport) -> String {
     }
 }
 
-fn boot_banner() -> String {
-    format!(
-        "NetSim {ROUTER_MODEL} router (simulated)\n\
-         IOS-style command line, phase 1: interfaces, static routes, ARP, ICMP\n\n\
-         3 Gigabit Ethernet interfaces\n\n\n\
-         Press RETURN to get started!\n\n"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,8 +550,8 @@ mod tests {
 
     fn two_routers(cable: CableChoice) -> (Topology, DeviceId, DeviceId) {
         let mut t = Topology::new("test");
-        let r1 = t.add_router(0.0, 0.0);
-        let r2 = t.add_router(100.0, 0.0);
+        let r1 = t.add_device(DeviceKind::Router, 0.0, 0.0);
+        let r2 = t.add_device(DeviceKind::Router, 100.0, 0.0);
         t.connect(Endpoint { device: r1, iface: 0 }, Endpoint { device: r2, iface: 0 }, cable)
             .unwrap();
         for (dev, ip) in [(r1, "10.0.0.1"), (r2, "10.0.0.2")] {
@@ -548,14 +595,14 @@ mod tests {
     fn straight_cable_between_routers_stays_down() {
         let (mut t, r1, _) = two_routers(CableChoice::Straight);
         t.console_input(r1, "ping 10.0.0.2");
-        run_for(&mut t, 12_000);
+        run_for(&mut t, 40_000);
         assert!(log(&t, r1).contains("Success rate is 0 percent (0/5)"));
     }
 
     #[test]
     fn static_route_through_middle_router() {
         let mut t = Topology::new("test");
-        let (a, b, c) = (t.add_router(0.0, 0.0), t.add_router(1.0, 0.0), t.add_router(2.0, 0.0));
+        let (a, b, c) = (t.add_device(DeviceKind::Router, 0.0, 0.0), t.add_device(DeviceKind::Router, 1.0, 0.0), t.add_device(DeviceKind::Router, 2.0, 0.0));
         let ep = |device, iface| Endpoint { device, iface };
         t.connect(ep(a, 0), ep(b, 0), CableChoice::Auto).unwrap();
         t.connect(ep(b, 1), ep(c, 0), CableChoice::Auto).unwrap();
@@ -573,7 +620,7 @@ mod tests {
     #[test]
     fn cli_errors_look_like_ios() {
         let mut t = Topology::new("test");
-        let r = t.add_router(0.0, 0.0);
+        let r = t.add_device(DeviceKind::Router, 0.0, 0.0);
         type_lines(&mut t, r, &["enable", "show ipx route", "conf t", "hostname R1", "int g0/0", "ip address 10.0.0.1 255.0.255.0"]);
         let out = log(&t, r);
         assert!(out.contains("% Invalid input detected at '^' marker."));
@@ -584,7 +631,7 @@ mod tests {
     #[test]
     fn history_is_saved_and_capped() {
         let mut t = Topology::new("test");
-        let r = t.add_router(0.0, 0.0);
+        let r = t.add_device(DeviceKind::Router, 0.0, 0.0);
         type_lines(&mut t, r, &["enable", "enable", "show ?", "conf t"]);
         // Repeats and `?` help are not recorded.
         assert_eq!(t.console_snapshot(r).unwrap().history, ["enable", "conf t"]);
@@ -596,7 +643,178 @@ mod tests {
         let mut loaded: Topology = serde_json::from_str(&json).unwrap();
         loaded.after_load();
         let history = loaded.console_snapshot(r).unwrap().history;
-        assert_eq!(history.len(), crate::router::HISTORY_LIMIT);
+        assert_eq!(history.len(), crate::device::HISTORY_LIMIT);
         assert_eq!(history.last().map(String::as_str), Some("hostname R149"));
+    }
+
+    fn ep(device: DeviceId, iface: usize) -> Endpoint {
+        Endpoint { device, iface }
+    }
+
+    fn pc_with_ip(t: &mut Topology, ip: &str, gateway: Option<&str>) -> DeviceId {
+        let pc = t.add_device(DeviceKind::Pc, 0.0, 0.0);
+        let gw = gateway.map(|g| g.parse().unwrap());
+        t.set_pc_ip(pc, Some(ip.parse().unwrap()), Some("255.255.255.0".parse().unwrap()), gw).unwrap();
+        pc
+    }
+
+    #[test]
+    fn pcs_ping_through_a_switch() {
+        let mut t = Topology::new("test");
+        let sw = t.add_device(DeviceKind::Switch, 0.0, 0.0);
+        let a = pc_with_ip(&mut t, "192.168.1.10", None);
+        let b = pc_with_ip(&mut t, "192.168.1.11", None);
+        // Auto picks straight-through between a PC and a switch.
+        let link = t.connect(ep(a, 0), ep(sw, 0), CableChoice::Auto).unwrap();
+        assert_eq!(t.links[&link].cable, CableType::Straight);
+        t.connect(ep(b, 0), ep(sw, 1), CableChoice::Auto).unwrap();
+
+        t.console_input(a, "ping 192.168.1.11");
+        run_for(&mut t, 30_000);
+        let out = log(&t, a);
+        // PCs hold the packet during ARP, so nothing is lost.
+        assert!(out.contains("Received = 4, Lost = 0 (0% loss)"), "{out}");
+        assert!(out.contains("Reply from 192.168.1.11: bytes=32 time=1200ms TTL=128"), "{out}");
+
+        t.console_input(sw, "show mac address-table");
+        let table = log(&t, sw);
+        assert!(table.contains("Fa0/1") && table.contains("Fa0/2"), "{table}");
+        // The switch PC0 is not plugged into must not have flooded the echoes:
+        // after learning, unicast frames only go out of one port.
+        let events = t.drain_events();
+        let to_b = events
+            .iter()
+            .filter(|e| matches!(e, SimEvent::Packet(p) if p.to_device == b && p.kind == crate::PacketKind::Icmp))
+            .count();
+        assert_eq!(to_b, 4);
+    }
+
+    #[test]
+    fn crossover_between_pc_and_switch_stays_down() {
+        let mut t = Topology::new("test");
+        let sw = t.add_device(DeviceKind::Switch, 0.0, 0.0);
+        let pc = t.add_device(DeviceKind::Pc, 0.0, 0.0);
+        let r = t.add_device(DeviceKind::Router, 0.0, 0.0);
+        let link = t.connect(ep(pc, 0), ep(sw, 0), CableChoice::Crossover).unwrap();
+        assert!(!t.view().links.iter().find(|l| l.id == link).unwrap().up);
+        // A PC talks to a router directly over a crossover cable.
+        let link = t.connect(ep(r, 0), ep(sw, 1), CableChoice::Auto).unwrap();
+        assert_eq!(t.links[&link].cable, CableType::Straight);
+        let pc2 = t.add_device(DeviceKind::Pc, 0.0, 0.0);
+        let link = t.connect(ep(r, 1), ep(pc2, 0), CableChoice::Auto).unwrap();
+        assert_eq!(t.links[&link].cable, CableType::Crossover);
+    }
+
+    #[test]
+    fn spanning_tree_blocks_a_loop() {
+        let mut t = Topology::new("test");
+        let s1 = t.add_device(DeviceKind::Switch, 0.0, 0.0);
+        let s2 = t.add_device(DeviceKind::Switch, 0.0, 0.0);
+        let s3 = t.add_device(DeviceKind::Switch, 0.0, 0.0);
+        t.connect(ep(s1, 0), ep(s2, 0), CableChoice::Auto).unwrap();
+        t.connect(ep(s2, 1), ep(s3, 0), CableChoice::Auto).unwrap();
+        t.connect(ep(s3, 1), ep(s1, 1), CableChoice::Auto).unwrap();
+        let a = pc_with_ip(&mut t, "10.0.0.1", None);
+        let b = pc_with_ip(&mut t, "10.0.0.2", None);
+        t.connect(ep(a, 0), ep(s2, 5), CableChoice::Auto).unwrap();
+        t.connect(ep(b, 0), ep(s3, 5), CableChoice::Auto).unwrap();
+
+        // s1 has the lowest bridge address, so it is root; the s2-s3 link
+        // is redundant and exactly one end of it blocks.
+        let blocked: Vec<_> = t
+            .devices
+            .values()
+            .flat_map(|d| d.node.ports().iter().filter(|p| p.blocking).map(move |p| (d.id, p.name.clone())))
+            .collect();
+        assert_eq!(blocked, vec![(s3, "FastEthernet0/1".to_string())], "{blocked:?}");
+
+        t.console_input(a, "ping 10.0.0.2");
+        run_for(&mut t, 40_000);
+        assert!(log(&t, a).contains("Lost = 0 (0% loss)"), "{}", log(&t, a));
+        // A broadcast storm would produce thousands of frames.
+        assert!(t.drain_events().len() < 200);
+
+        t.console_input(s3, "show spanning-tree");
+        let out = log(&t, s3);
+        assert!(out.contains("Fa0/1            Altn BLK"), "{out}");
+    }
+
+    #[test]
+    fn pc_tracert_through_a_router() {
+        let mut t = Topology::new("test");
+        let r = t.add_device(DeviceKind::Router, 0.0, 0.0);
+        let a = pc_with_ip(&mut t, "10.0.0.10", Some("10.0.0.1"));
+        let b = pc_with_ip(&mut t, "10.1.0.10", Some("10.1.0.1"));
+        t.connect(ep(a, 0), ep(r, 0), CableChoice::Auto).unwrap();
+        t.connect(ep(b, 0), ep(r, 1), CableChoice::Auto).unwrap();
+        type_lines(&mut t, r, &["en", "conf t", "int g0/0", "ip add 10.0.0.1 255.255.255.0", "no sh", "int g0/1", "ip add 10.1.0.1 255.255.255.0", "no sh", "end"]);
+
+        t.console_input(a, "tracert 10.1.0.10");
+        run_for(&mut t, 30_000);
+        let out = log(&t, a);
+        // Hop 1 includes the PC's ARP for its gateway; the router drops the
+        // first probe of hop 2 while it ARPs for PC1, as IOS does.
+        assert!(out.contains("  1   1200 ms   600 ms    600 ms    10.0.0.1\n"), "{out}");
+        assert!(out.contains("  2   *         1200 ms   1200 ms   10.1.0.10\n\nTrace complete."), "{out}");
+
+        t.console_input(a, "ping 10.1.0.10");
+        run_for(&mut t, 30_000);
+        assert!(log(&t, a).contains("TTL=127"), "{}", log(&t, a));
+
+        // No gateway: transmit fails right away.
+        t.set_pc_ip(a, Some("10.0.0.10".parse().unwrap()), Some("255.255.255.0".parse().unwrap()), None).unwrap();
+        t.console_input(a, "ping -n 1 10.1.0.10");
+        run_for(&mut t, 5_000);
+        assert!(log(&t, a).contains("PING: transmit failed"), "{}", log(&t, a));
+    }
+
+    #[test]
+    fn ctrl_c_stops_a_ping() {
+        let mut t = Topology::new("test");
+        let a = pc_with_ip(&mut t, "10.0.0.10", None);
+        t.console_input(a, "ping -t 10.0.0.99");
+        run_for(&mut t, 20_000);
+        assert!(t.console_snapshot(a).unwrap().busy);
+        t.console_interrupt(a);
+        assert!(!t.console_snapshot(a).unwrap().busy);
+        assert!(log(&t, a).contains("Control-C"));
+        t.console_input(a, "cls");
+        assert_eq!(log(&t, a), "");
+    }
+
+    #[test]
+    fn pc_ip_config_is_validated_and_saved() {
+        let mut t = Topology::new("test");
+        let pc = t.add_device(DeviceKind::Pc, 0.0, 0.0);
+        let ip = |s: &str| Some(s.parse().unwrap());
+        assert!(t.set_pc_ip(pc, ip("10.0.0.0"), ip("255.255.255.0"), None).is_err());
+        assert!(t.set_pc_ip(pc, ip("10.0.0.5"), ip("255.0.255.0"), None).is_err());
+        assert!(t.set_pc_ip(pc, ip("10.0.0.5"), ip("255.255.255.0"), ip("10.9.0.1")).is_err());
+        t.set_pc_ip(pc, ip("10.0.0.5"), ip("255.255.255.0"), ip("10.0.0.1")).unwrap();
+
+        t.console_input(pc, "ipconfig 10.0.0.6 255.255.255.0 10.0.0.254");
+        let json = serde_json::to_string(&t).unwrap();
+        let mut loaded: Topology = serde_json::from_str(&json).unwrap();
+        loaded.after_load();
+        let view = loaded.view();
+        let dev = &view.devices[0];
+        assert_eq!(dev.interfaces[0].ip.as_deref(), Some("10.0.0.6"));
+        assert_eq!(dev.gateway.as_deref(), Some("10.0.0.254"));
+        assert_eq!(loaded.console_snapshot(pc).unwrap().history, ["ipconfig 10.0.0.6 255.255.255.0 10.0.0.254"]);
+    }
+
+    #[test]
+    fn loads_topologies_saved_before_switches_existed() {
+        // The phase 1 file format: `kind` + `router` fields on each device.
+        let old = r#"{"name":"t","devices":{"1":{"id":1,"kind":"router","model":"NR-1000","name":"Router0","x":1.0,"y":2.0,
+            "router":{"hostname":"R1","interfaces":[{"name":"GigabitEthernet0/0","mac":[2,78,83,0,0,1],"addr":null,"admin_up":true,"description":null,"link":null}],
+            "static_routes":[],"startup_config":null,"history":["enable"]}}},
+            "links":{},"next_device_id":2,"next_link_id":1,"next_mac":3}"#;
+        let mut t: Topology = serde_json::from_str(old).unwrap();
+        t.after_load();
+        let view = t.view();
+        assert_eq!(view.devices[0].hostname, "R1");
+        assert_eq!(view.devices[0].kind, DeviceKind::Router);
+        assert_eq!(t.console_snapshot(1).unwrap().history, ["enable"]);
     }
 }

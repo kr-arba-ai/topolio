@@ -10,6 +10,7 @@
   --accent-soft: #e8f0fe;
   --up: #16a34a;
   --down: #dc2626;
+  --blocking: #f59e0b;
   --cable: #475467;
   --grid: #e6e9ef;
   --shadow: 0 8px 28px rgba(16, 24, 40, 0.14);
@@ -296,6 +297,10 @@ button {
   fill: var(--down);
 }
 
+.port-dot.blocking {
+  fill: var(--blocking);
+}
+
 .port-label {
   font-size: 11px;
   fill: var(--muted);
@@ -384,6 +389,9 @@ button {
   position: fixed;
   z-index: 1000;
   min-width: 220px;
+  /* A switch has 26 ports. */
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
   padding: 6px;
   background: #fff;
   border: 1px solid var(--line);
@@ -788,6 +796,10 @@ button {
   cursor: text;
 }
 
+.terminal:focus {
+  outline: none;
+}
+
 .terminal pre {
   margin: 0;
   font: inherit;
@@ -850,6 +862,77 @@ button {
 
 .state.down {
   color: var(--down);
+}
+
+.state.blocking {
+  color: #b45309;
+}
+
+.busy-hint {
+  margin-top: 6px;
+  font-family: var(--font);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ----- PC IP configuration ---------------------------------------------- */
+
+.ip-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  overflow: auto;
+}
+
+.ip-form p {
+  margin: 0;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 280px);
+  align-items: center;
+  gap: 12px;
+}
+
+.field span {
+  font-size: 13px;
+}
+
+.field input {
+  padding: 7px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.field input:focus {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .toast {

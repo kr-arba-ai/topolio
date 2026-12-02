@@ -5,15 +5,20 @@
 //! and implements the IOS-style command line of each device.
 //!
 //! The server drives it with three kinds of calls:
-//! * edits (`add_router`, `connect`, `console_input`, ...),
+//! * edits (`add_device`, `connect`, `console_input`, `set_pc_ip`, ...),
 //! * `advance_to(now_ms)` to let scheduled packets and timers fire,
 //! * `drain_events()` / `take_dirty()` to find out what to tell clients.
 
 pub mod addr;
 pub mod cli;
+pub mod device;
 pub mod events;
+pub mod interface;
 pub mod packet;
+pub mod pc;
 pub mod router;
+mod stp;
+pub mod switch;
 pub mod topology;
 pub mod view;
 
@@ -21,5 +26,6 @@ pub type DeviceId = u32;
 pub type LinkId = u32;
 
 pub use events::{Layer, PacketEvent, PacketKind, SimEvent};
-pub use topology::{CableChoice, CableType, ConsoleSnapshot, DeviceKind, Endpoint, Topology, LINK_DELAY_MS};
+pub use device::DeviceKind;
+pub use topology::{CableChoice, CableType, ConsoleSnapshot, Endpoint, Topology, LINK_DELAY_MS};
 pub use view::TopologyView;

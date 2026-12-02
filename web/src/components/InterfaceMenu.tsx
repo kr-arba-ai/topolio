@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DeviceView } from '../api/protocol';
 import type { Point } from '../lib/geometry';
 import { Icon } from './Icon';
@@ -11,6 +11,18 @@ export function InterfaceMenu(props: {
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: props.at.x + 8, top: props.at.y + 8 });
+
+  // Keep the menu on screen (a switch has a long port list).
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const { width, height } = el.getBoundingClientRect();
+    setPos({
+      left: Math.max(8, Math.min(props.at.x + 8, window.innerWidth - width - 8)),
+      top: Math.max(8, Math.min(props.at.y + 8, window.innerHeight - height - 8)),
+    });
+  }, [props.at.x, props.at.y]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -25,7 +37,7 @@ export function InterfaceMenu(props: {
   }, [props]);
 
   return (
-    <div ref={ref} className="menu" style={{ left: props.at.x + 8, top: props.at.y + 8 }}>
+    <div ref={ref} className="menu" style={pos}>
       <div className="menu-title">{props.device.name}</div>
       {props.device.interfaces.map((i) => {
         const used = i.link !== null;

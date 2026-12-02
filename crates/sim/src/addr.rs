@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::Ipv4Addr;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Debug, Serialize, Deserialize)]
 pub struct MacAddr(pub [u8; 6]);
 
 impl MacAddr {
@@ -26,11 +26,12 @@ impl MacAddr {
 impl fmt::Display for MacAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let b = self.0;
-        write!(
-            f,
+        let text = format!(
             "{:02x}{:02x}.{:02x}{:02x}.{:02x}{:02x}",
             b[0], b[1], b[2], b[3], b[4], b[5]
-        )
+        );
+        // `pad` honours width/alignment, so tables can use `{:<16}`.
+        f.pad(&text)
     }
 }
 
@@ -85,5 +86,6 @@ mod tests {
     #[test]
     fn mac_display() {
         assert_eq!(MacAddr::from_counter(1).to_string(), "024e.5300.0001");
+        assert_eq!(format!("{:<16}|", MacAddr::from_counter(1)), "024e.5300.0001  |");
     }
 }

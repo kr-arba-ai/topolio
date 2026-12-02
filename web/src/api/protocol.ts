@@ -3,7 +3,7 @@
 
 export type DeviceId = number;
 export type LinkId = number;
-export type DeviceKind = 'router';
+export type DeviceKind = 'router' | 'switch' | 'pc';
 export type CableType = 'straight' | 'crossover';
 export type CableChoice = 'auto' | CableType;
 /** Protocol family of a packet. New kinds appear automatically in the filter. */
@@ -20,6 +20,8 @@ export interface InterfaceView {
   description: string | null;
   admin_up: boolean;
   oper_up: boolean;
+  /** Blocked by spanning tree (switch ports). */
+  blocking: boolean;
   link: LinkId | null;
 }
 
@@ -32,6 +34,8 @@ export interface DeviceView {
   x: number;
   y: number;
   interfaces: InterfaceView[];
+  /** PCs only. */
+  gateway: string | null;
 }
 
 export interface LinkEndView {
@@ -40,6 +44,7 @@ export interface LinkEndView {
   name: string;
   short_name: string;
   up: boolean;
+  blocking: boolean;
 }
 
 export interface LinkView {
@@ -89,6 +94,7 @@ export type ServerMsg =
   | { type: 'hello'; user: User; workspace: string; topology: string; link_delay_ms: number }
   | { type: 'snapshot'; topology: TopologyView }
   | { type: 'console'; device: DeviceId; text: string }
+  | { type: 'console_clear'; device: DeviceId }
   | { type: 'console_state'; device: DeviceId; prompt: string; busy: boolean }
   | { type: 'console_snapshot'; device: DeviceId; text: string; prompt: string; busy: boolean; history: string[] }
   | { type: 'completion'; device: DeviceId; line: string }
@@ -105,4 +111,6 @@ export type ClientMsg =
   | { type: 'console_open'; device: DeviceId }
   | { type: 'console_input'; device: DeviceId; line: string }
   | { type: 'console_complete'; device: DeviceId; line: string }
+  | { type: 'console_break'; device: DeviceId }
+  | { type: 'set_pc_ip'; device: DeviceId; ip: string; mask: string; gateway: string }
   | { type: 'save' };

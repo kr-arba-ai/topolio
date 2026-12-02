@@ -24,7 +24,7 @@ cargo run --release
 | `NETSIM_WEB_DIR` | `web/dist` | 빌드된 클라이언트 위치 |
 | `NETSIM_DATA_DIR` | `./data` | 토폴로지 저장 위치 |
 
-테스트: `cargo test` (엔진: CLI 파서, 라우터 2대 ping, 3대 정적 라우팅 등)
+테스트: `cargo test` (엔진: CLI 파서, 라우터 ping·정적 라우팅, 스위치를 거친 PC ping, 스패닝 트리, tracert 등)
 
 ## 구조
 
@@ -32,9 +32,16 @@ cargo run --release
 crates/sim      시뮬레이션 엔진 (네트워크/HTTP를 모르는 순수 Rust)
   addr.rs         MAC/IPv4 유틸
   packet.rs       이더넷 프레임, ARP, IPv4, ICMP
-  router.rs       라우터: 인터페이스, 라우팅 테이블, ARP, 포워딩, ping
-  cli/            IOS 스타일 CLI (parser: 문법·약어·? 도움말·Tab 완성 / commands / show)
-  topology.rs     장치·케이블·시뮬레이션 시계·이벤트 큐
+  interface.rs    모든 장치가 쓰는 포트(이름, MAC, 주소, 링크 상태)
+  device.rs       장치 공통: Action/Timer, 장치 종류별 분기(Node)
+  router.rs       라우터: 라우팅 테이블, ARP, 포워딩, ping
+  switch.rs       스위치: MAC 학습, 포워딩/플러딩, 스패닝 트리 결과 적용
+  stp.rs          스패닝 트리 계산 (루트 선출, 포트 역할, 루프 차단)
+  pc.rs           PC: IP 설정, 명령 프롬프트(ping, tracert, ipconfig, arp, cls)
+  cli/            IOS 스타일 CLI, 라우터·스위치 공용
+                    parser: 문법·약어·? 도움말·Tab 완성 / commands·show: 공통 명령
+                    router·switch: 장비별 명령
+  topology.rs     장치·케이블·시뮬레이션 시계·이벤트 큐·콘솔 기록
   view.rs         클라이언트로 보내는 읽기 전용 스냅샷
 crates/server   axum 서버
   domain.rs       사용자 → 워크스페이스 → 토폴로지 식별자
@@ -62,20 +69,29 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
 - 워크스페이스 화면: 이미 모든 URL이 `/w/{workspace}/t/{topology}` 형태이고,
   `GET /api/workspaces/{ws}/topologies`가 저장된 목록을 돌려줍니다.
 - DB 저장: `TopologyStore` 트레이트를 구현하면 됩니다.
-- 새 장치(스위치, PC): `topology.rs`의 `DeviceKind`와 `Device`에 추가합니다. 라우터와 같은
-  `Action` 방식(장치는 "할 일 목록"만 돌려주고 토폴로지가 실행)을 따르면 됩니다.
+- 새 장치: `device.rs`의 `DeviceKind`와 `Node`에 추가합니다. 장치는 "할 일 목록"(`Action`)만
+  돌려주고 토폴로지가 실행합니다. IOS CLI가 필요하면 `cli::IosDevice`를 구현하면 됩니다.
+- PC 웹 브라우저(테스트용 웹 서버 접속): `pc.rs`의 `Job` 옆에 앱을 추가하고, 패킷에 TCP/HTTP를
+  더하면 됩니다. 창 쪽은 `ConsoleWindow.tsx`의 PC 탭 목록에 탭 하나를 추가합니다.
 
-## 1단계에서 되는 것
+## 되는 것
 
 - 라우터 NR-1000 (GigabitEthernet0/0~0/2, 기본 shutdown)
-- 케이블: 자동 / 스트레이트 / 크로스오버. 라우터끼리는 크로스오버여야 링크가 올라옵니다.
-  포트 점: 초록 = up, 빨강 = down
+- 스위치 NS-2400 (FastEthernet0/1~0/24, GigabitEthernet0/1~0/2, 기본 켜짐): MAC 주소 학습(300초 에이징),
+  모르는 목적지·브로드캐스트는 플러딩, 스패닝 트리로 루프 차단(가장 낮은 브리지 주소가 루트).
+  CLI: `show mac address-table`, `clear mac address-table dynamic`, `show spanning-tree`, `hostname`,
+  `interface`, `shutdown`, `description`, `show running-config`, `write memory` 등
+- PC (FastEthernet0): 창의 "IP 설정" 탭에서 IP·서브넷 마스크·기본 게이트웨이 설정(마스크는 클래스 기본값 자동 제안).
+  "명령 프롬프트" 탭: `ping [-t] [-n 횟수] IP`, `tracert IP`, `ipconfig [/all]`, `ipconfig IP 마스크 [게이트웨이]`,
+  `arp -a`, `arp -d`, `cls`, `help`. Ctrl+C로 실행 중인 ping/tracert를 멈춥니다(라우터 ping도 동일)
+- 케이블: 자동 / 스트레이트 / 크로스오버. 스위치↔라우터·PC는 스트레이트, 같은 종류끼리와 라우터↔PC는
+  크로스오버여야 링크가 올라옵니다. 포트 점: 초록 = up, 빨강 = down, 주황 = 스패닝 트리가 차단
 - CLI: `enable`, `disable`, `configure terminal`, `hostname`, `interface`, `ip address`, `shutdown`,
   `description`, `ip route`, `no ...`, `do ...`, `end`, `exit`, `ping`, `show ip interface brief`,
   `show ip route`, `show arp`, `show interfaces`, `show running-config`, `show startup-config`,
   `show version`, `write memory`, `copy running-config startup-config`, `clear arp-cache`.
   약어(`sh ip int br`, `conf t`, `no sh`), `?` 도움말, Tab 완성, 방향키 히스토리, IOS식 오류 메시지
-- 첫 ping은 ARP 때문에 `.!!!!`, 이후 `!!!!!`
+- 라우터의 첫 ping은 ARP 때문에 `.!!!!`, 이후 `!!!!!`. PC는 ARP 동안 패킷을 잡아 두므로 첫 ping도 성공합니다
 - 패킷 이벤트 목록(브라우저에 누적, 최대 5000개), 종류별 필터, 애니메이션 on/off, 클릭하면 계층별 상세
 - 저장: 저장 버튼 / Ctrl+S, 변경 후 5초 뒤 자동 저장. 서버를 재시작해도 장치·케이블·CLI 설정이 그대로 복원됩니다
   (ARP 테이블, 콘솔 기록, CLI 모드처럼 실제 장비 재부팅 시 사라지는 것은 저장하지 않습니다)
@@ -83,4 +99,5 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
   브라우저에 저장되며, 계정이 생기면 사용자 프로필로 옮길 수 있게 `store/settings.ts`에 모아 두었습니다
 - 같은 두 장치 사이에 케이블이 여러 개면 나란히 벌려서 그립니다
 
-케이블 지연을 400ms로 일부러 늦춰서 패킷 움직임이 보이게 했습니다. 그래서 ping 왕복 시간도 800ms로 나옵니다.
+케이블 지연을 300ms로 일부러 늦춰서 패킷 움직임이 보이게 했습니다. 그래서 ping 왕복 시간도 케이블 하나당 600ms씩
+나옵니다(PC→스위치→PC는 1200ms). 같은 이유로 응답 대기 시간도 실제 장비보다 길게 잡았습니다.

@@ -4,7 +4,7 @@ use crate::{DeviceId, LinkId};
 use serde::Serialize;
 
 /// Protocol family of a packet, used by the client to filter and colour the
-/// event list. New protocols (STP, OSPF, ...) are added here.
+/// event list. New protocols (OSPF, HTTP, ...) are added here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum PacketKind {
@@ -51,6 +51,8 @@ pub struct PacketEvent {
 pub enum SimEvent {
     /// Text printed on a device console.
     Console { device: DeviceId, text: String },
+    /// The console was cleared (`cls`).
+    ConsoleClear { device: DeviceId },
     /// The console prompt changed or the console became (un)busy.
     ConsoleState { device: DeviceId, prompt: String, busy: bool },
     Packet(PacketEvent),

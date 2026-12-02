@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DeviceView, LinkView } from '../api/protocol';
+import { DEVICE_INFO, isDeviceKind } from '../lib/devices';
 import { along, alongOffset, type Point, shiftPair, svgPoint } from '../lib/geometry';
 import { linkOffsets } from '../lib/links';
 import { useEditor } from '../store/editor';
@@ -107,7 +108,7 @@ export function Canvas() {
 
   const onDrop = (e: React.DragEvent) => {
     const kind = e.dataTransfer.getData(DEVICE_DRAG_TYPE);
-    if (kind !== 'router') return;
+    if (!isDeviceKind(kind)) return;
     e.preventDefault();
     const p = snapped(toSvg(e));
     edit({ type: 'add_device', kind, x: p.x, y: p.y });
@@ -217,8 +218,8 @@ export function Canvas() {
                   x2={b.x}
                   y2={b.y}
                 />
-                <PortEnd at={a} toward={b} up={l.a.up} label={showPortLabels ? l.a.short_name : null} dot={dotDistance} text={labelDistance} />
-                <PortEnd at={b} toward={a} up={l.b.up} label={showPortLabels ? l.b.short_name : null} dot={dotDistance} text={labelDistance} />
+                <PortEnd at={a} toward={b} state={portState(l.a)} label={showPortLabels ? l.a.short_name : null} dot={dotDistance} text={labelDistance} />
+                <PortEnd at={b} toward={a} state={portState(l.b)} label={showPortLabels ? l.b.short_name : null} dot={dotDistance} text={labelDistance} />
               </g>
             );
           })}
@@ -250,10 +251,10 @@ export function Canvas() {
                   if (tool.kind === 'select') openConsole(d.id);
                 }}
               >
-                <title>{`${d.name} (${d.model})\nhostname: ${d.hostname}`}</title>
+                <title>{d.kind === 'pc' ? `${d.name} (${d.model})` : `${d.name} (${d.model})\nhostname: ${d.hostname}`}</title>
                 <rect className="node-tile" x={-half} y={-half} width={nodeSize} height={nodeSize} rx={nodeSize * 0.22} />
                 <text className="node-icon" x={0} y={1} style={{ fontSize: nodeSize * 0.62 }}>
-                  router
+                  {DEVICE_INFO[d.kind].icon}
                 </text>
                 <text className="node-label" x={0} y={half + 18}>
                   {d.name}
@@ -280,7 +281,7 @@ export function Canvas() {
       {devices.length === 0 && (
         <div className="empty">
           <Icon name="router" size={40} />
-          <p>아래 팔레트에서 라우터를 끌어다 놓거나, 클릭한 뒤 캔버스를 클릭하세요.</p>
+          <p>아래 팔레트에서 라우터, 스위치, PC를 끌어다 놓거나, 클릭한 뒤 캔버스를 클릭하세요.</p>
         </div>
       )}
 
@@ -289,13 +290,23 @@ export function Canvas() {
   );
 }
 
+type PortState = 'up' | 'down' | 'blocking';
+
+/** Green when forwarding, amber when spanning tree blocks it, red when down. */
+function portState(end: LinkView['a']): PortState {
+  if (!end.up) return 'down';
+  return end.blocking ? 'blocking' : 'up';
+}
+
 /** Link-status dot and port name near one end of a cable. */
-function PortEnd(props: { at: Point; toward: Point; up: boolean; label: string | null; dot: number; text: number }) {
+function PortEnd(props: { at: Point; toward: Point; state: PortState; label: string | null; dot: number; text: number }) {
   const dot = along(props.at, props.toward, props.dot);
   const text = alongOffset(props.at, props.toward, props.text, -12);
   return (
     <>
-      <circle className={`port-dot ${props.up ? 'up' : 'down'}`} cx={dot.x} cy={dot.y} r={5} />
+      <circle className={`port-dot ${props.state}`} cx={dot.x} cy={dot.y} r={5}>
+        {props.state === 'blocking' && <title>스패닝 트리가 루프를 막으려고 차단한 포트</title>}
+      </circle>
       {props.label && (
         <text className="port-label" x={text.x} y={text.y}>
           {props.label}
@@ -322,7 +333,7 @@ function ToolButton(props: { icon: string; label: string; active: boolean; toggl
 function hintFor(tool: ReturnType<typeof useEditor.getState>['tool'], devices: DeviceView[]): string {
   switch (tool.kind) {
     case 'place':
-      return '캔버스를 클릭해 라우터를 놓으세요. Ctrl을 누르고 클릭하면 여러 대를 놓을 수 있어요. (Esc: 취소)';
+      return `캔버스를 클릭해 ${DEVICE_INFO[tool.device].label}를 놓으세요. Ctrl을 누르고 클릭하면 여러 대를 놓을 수 있어요. (Esc: 취소)`;
     case 'cable': {
       if (!tool.from) return '케이블을 연결할 첫 번째 장치를 클릭하고 포트를 고르세요. (Esc: 취소)';
       const name = devices.find((d) => d.id === tool.from?.device)?.name ?? '';
@@ -331,6 +342,6 @@ function hintFor(tool: ReturnType<typeof useEditor.getState>['tool'], devices: D
     case 'delete':
       return '지울 장치나 케이블을 클릭하세요.';
     case 'select':
-      return '장치를 더블클릭하면 CLI가 열려요. 끌어서 옮기고, Delete 키로 지울 수 있어요. G: 격자 맞춤';
+      return '장치를 더블클릭하면 설정 창이 열려요. 끌어서 옮기고, Delete 키로 지울 수 있어요. G: 격자 맞춤';
   }
 }

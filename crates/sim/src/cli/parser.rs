@@ -6,7 +6,8 @@
 //! unmatched token produces an error caret at its position, and running out
 //! of tokens early yields "% Incomplete command."
 
-use super::CliMode;
+use super::{CliMode, Platform};
+use crate::interface::{find_interface, Interface};
 use std::net::Ipv4Addr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,9 @@ pub enum Cmd {
     CopyRunStart,
     WriteMemory,
     ClearArp,
+    ShowMacAddressTable,
+    ClearMacAddressTable,
+    ShowSpanningTree,
     // global configuration
     Hostname,
     NoHostname,
@@ -59,15 +63,35 @@ pub enum Tok {
 }
 
 impl Tok {
+    /// Help entries for the token; an interface lists each port type the
+    /// device has (`FastEthernet`, `GigabitEthernet`).
+    fn help_entries(&self, ports: &[Interface]) -> Vec<(String, String)> {
+        if let Tok::Iface = self {
+            let mut kinds: Vec<&str> = ports.iter().map(|p| p.kind_name()).collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            return kinds.into_iter().map(|k| (k.to_string(), iface_kind_help(k).to_string())).collect();
+        }
+        vec![self.help_entry()]
+    }
+
     fn help_entry(&self) -> (String, String) {
         let (name, help) = match *self {
             Tok::Kw(k, h) => (k, h),
             Tok::Ip(h) => ("A.B.C.D", h),
             Tok::Word(h) => ("WORD", h),
-            Tok::Iface => ("GigabitEthernet", "GigabitEthernet IEEE 802.3z"),
+            Tok::Iface => ("GigabitEthernet", iface_kind_help("GigabitEthernet")),
             Tok::Line(h) => ("LINE", h),
         };
         (name.to_string(), help.to_string())
+    }
+}
+
+fn iface_kind_help(kind: &str) -> &'static str {
+    match kind {
+        "FastEthernet" => "FastEthernet IEEE 802.3",
+        "GigabitEthernet" => "GigabitEthernet IEEE 802.3z",
+        _ => "Interface",
     }
 }
 
@@ -100,15 +124,23 @@ const IF_IP_ADDRESS: [Tok; 2] = [
     Kw("address", "Set the IP address of an interface"),
 ];
 
+// Every platform's command set is made of the shared groups below plus
+// the groups of that platform (`specs_for` puts them together).
+
 /// Available in user and privileged EXEC.
 static EXEC_COMMON: &[Spec] = &[
     spec(Cmd::Enable, &[Kw("enable", "Turn on privileged commands")]),
     spec(Cmd::Exit, &[Kw("exit", "Exit from the EXEC")]),
     spec(Cmd::Logout, &[Kw("logout", "Exit from the EXEC")]),
-    spec(Cmd::Ping, &[Kw("ping", "Send echo messages"), Ip("Ping destination address")]),
-    spec(Cmd::ShowArp, &[SHOW, Kw("arp", "Arp table")]),
     spec(Cmd::ShowInterfaces, &[SHOW, INTERFACES]),
     spec(Cmd::ShowInterface, &[SHOW, INTERFACES, Iface]),
+    spec(Cmd::ShowVersion, &[SHOW, Kw("version", "System hardware and software status")]),
+    spec(Cmd::ShowHistory, &[SHOW, Kw("history", "Display the session command history")]),
+];
+
+static ROUTER_EXEC: &[Spec] = &[
+    spec(Cmd::Ping, &[Kw("ping", "Send echo messages"), Ip("Ping destination address")]),
+    spec(Cmd::ShowArp, &[SHOW, Kw("arp", "Arp table")]),
     spec(
         Cmd::ShowIpInterfaceBrief,
         &[
@@ -119,8 +151,19 @@ static EXEC_COMMON: &[Spec] = &[
         ],
     ),
     spec(Cmd::ShowIpRoute, &[SHOW, SHOW_IP, Kw("route", "IP routing table")]),
-    spec(Cmd::ShowVersion, &[SHOW, Kw("version", "System hardware and software status")]),
-    spec(Cmd::ShowHistory, &[SHOW, Kw("history", "Display the session command history")]),
+];
+
+// Both the current `mac address-table` and the older `mac-address-table`
+// spelling are accepted, as on Catalyst switches.
+const MAC: Tok = Kw("mac", "MAC configuration");
+const ADDRESS_TABLE: Tok = Kw("address-table", "MAC forwarding table");
+const MAC_ADDRESS_TABLE: Tok = Kw("mac-address-table", "MAC forwarding table");
+const DYNAMIC: Tok = Kw("dynamic", "dynamic entry type");
+
+static SWITCH_EXEC: &[Spec] = &[
+    spec(Cmd::ShowMacAddressTable, &[SHOW, MAC, ADDRESS_TABLE]),
+    spec(Cmd::ShowMacAddressTable, &[SHOW, MAC_ADDRESS_TABLE]),
+    spec(Cmd::ShowSpanningTree, &[SHOW, Kw("spanning-tree", "Spanning tree topology")]),
 ];
 
 /// Privileged EXEC only.
@@ -148,16 +191,29 @@ static PRIV_ONLY: &[Spec] = &[
         Cmd::WriteMemory,
         &[Kw("write", "Write running configuration to memory"), Kw("memory", "Write to NV memory")],
     ),
-    spec(
-        Cmd::ClearArp,
-        &[Kw("clear", "Reset functions"), Kw("arp-cache", "Clear the entire ARP cache")],
-    ),
 ];
 
-static GLOBAL_CONFIG: &[Spec] = &[
+const CLEAR: Tok = Kw("clear", "Reset functions");
+
+static ROUTER_PRIV: &[Spec] = &[spec(Cmd::ClearArp, &[CLEAR, Kw("arp-cache", "Clear the entire ARP cache")])];
+
+static SWITCH_PRIV: &[Spec] = &[
+    spec(Cmd::ClearMacAddressTable, &[CLEAR, MAC, ADDRESS_TABLE]),
+    spec(Cmd::ClearMacAddressTable, &[CLEAR, MAC, ADDRESS_TABLE, DYNAMIC]),
+    spec(Cmd::ClearMacAddressTable, &[CLEAR, MAC_ADDRESS_TABLE]),
+    spec(Cmd::ClearMacAddressTable, &[CLEAR, MAC_ADDRESS_TABLE, DYNAMIC]),
+];
+
+static GLOBAL_COMMON: &[Spec] = &[
     spec(Cmd::Hostname, &[Kw("hostname", "Set system's network name"), Word("This system's network name")]),
     spec(Cmd::NoHostname, &[NO, Kw("hostname", "Set system's network name")]),
     spec(Cmd::Interface, &[SELECT_IFACE, Iface]),
+    spec(Cmd::Exit, &[CONFIG_EXIT]),
+    spec(Cmd::End, &[CONFIG_END]),
+    spec(Cmd::Do, &[DO, Line("Exec Command")]),
+];
+
+static ROUTER_GLOBAL: &[Spec] = &[
     spec(
         Cmd::IpRoute,
         &[IP_ROUTE[0], IP_ROUTE[1], Ip("Destination prefix"), Ip("Destination prefix mask"), Ip("Forwarding router's address")],
@@ -174,14 +230,14 @@ static GLOBAL_CONFIG: &[Spec] = &[
         Cmd::NoIpRoute,
         &[NO, IP_ROUTE[0], IP_ROUTE[1], Ip("Destination prefix"), Ip("Destination prefix mask"), Iface],
     ),
-    spec(Cmd::Exit, &[CONFIG_EXIT]),
-    spec(Cmd::End, &[CONFIG_END]),
-    spec(Cmd::Do, &[DO, Line("Exec Command")]),
 ];
 
-static INTERFACE_CONFIG: &[Spec] = &[
+static ROUTER_INTERFACE: &[Spec] = &[
     spec(Cmd::IpAddress, &[IF_IP_ADDRESS[0], IF_IP_ADDRESS[1], Ip("IP address"), Ip("IP subnet mask")]),
     spec(Cmd::NoIpAddress, &[NO, IF_IP_ADDRESS[0], IF_IP_ADDRESS[1]]),
+];
+
+static INTERFACE_COMMON: &[Spec] = &[
     spec(Cmd::Shutdown, &[Kw("shutdown", "Shutdown the selected interface")]),
     spec(Cmd::NoShutdown, &[NO, Kw("shutdown", "Shutdown the selected interface")]),
     spec(
@@ -195,12 +251,17 @@ static INTERFACE_CONFIG: &[Spec] = &[
     spec(Cmd::Do, &[DO, Line("Exec Command")]),
 ];
 
-pub fn specs_for(mode: CliMode) -> Vec<&'static Spec> {
-    let groups: &[&'static [Spec]] = match mode {
-        CliMode::UserExec => &[EXEC_COMMON],
-        CliMode::PrivExec => &[EXEC_COMMON, PRIV_ONLY],
-        CliMode::GlobalConfig => &[GLOBAL_CONFIG],
-        CliMode::InterfaceConfig(_) => &[INTERFACE_CONFIG],
+pub fn specs_for(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
+    use Platform::*;
+    let groups: &[&'static [Spec]] = match (platform, mode) {
+        (Router, CliMode::UserExec) => &[EXEC_COMMON, ROUTER_EXEC],
+        (Router, CliMode::PrivExec) => &[EXEC_COMMON, ROUTER_EXEC, PRIV_ONLY, ROUTER_PRIV],
+        (Router, CliMode::GlobalConfig) => &[GLOBAL_COMMON, ROUTER_GLOBAL],
+        (Router, CliMode::InterfaceConfig(_)) => &[ROUTER_INTERFACE, INTERFACE_COMMON],
+        (Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC],
+        (Switch, CliMode::PrivExec) => &[EXEC_COMMON, SWITCH_EXEC, PRIV_ONLY, SWITCH_PRIV],
+        (Switch, CliMode::GlobalConfig) => &[GLOBAL_COMMON],
+        (Switch, CliMode::InterfaceConfig(_)) => &[INTERFACE_COMMON],
     };
     groups.iter().flat_map(|g| g.iter()).collect()
 }
@@ -238,8 +299,9 @@ fn merge_split_interface_names(tokens: Vec<Token>) -> Vec<Token> {
     let mut out: Vec<Token> = Vec::new();
     for token in tokens {
         if let Some(prev) = out.last_mut() {
+            let lower = prev.text.to_ascii_lowercase();
             let prev_is_type = prev.text.chars().all(|c| c.is_ascii_alphabetic())
-                && "gigabitethernet".starts_with(&prev.text.to_ascii_lowercase());
+                && ["gigabitethernet", "fastethernet"].iter().any(|k| k.starts_with(&lower));
             let is_port = token.text.starts_with(|c: char| c.is_ascii_digit()) && token.text.contains('/');
             if prev_is_type && is_port {
                 prev.text.push_str(&token.text);
@@ -275,9 +337,6 @@ pub enum ParseError {
     Incomplete,
 }
 
-/// Resolves interface names for the device being configured.
-pub type IfaceResolver<'a> = &'a dyn Fn(&str) -> Option<usize>;
-
 struct Candidate {
     spec: &'static Spec,
     args: Vec<Arg>,
@@ -285,12 +344,12 @@ struct Candidate {
     finished: bool,
 }
 
-fn accept(tok: &Tok, text: &str, rest_of_line: &str, resolve: IfaceResolver) -> Option<Arg> {
+fn accept(tok: &Tok, text: &str, rest_of_line: &str, ports: &[Interface]) -> Option<Arg> {
     match tok {
         Tok::Kw(..) => None,
         Tok::Ip(_) => text.parse().ok().map(Arg::Ip),
         Tok::Word(_) => Some(Arg::Word(text.to_string())),
-        Tok::Iface => resolve(text).map(Arg::Iface),
+        Tok::Iface => find_interface(ports, text).map(Arg::Iface),
         Tok::Line(_) => Some(Arg::Line(rest_of_line.trim_end().to_string())),
     }
 }
@@ -300,7 +359,7 @@ fn advance(
     specs: &[&'static Spec],
     tokens: &[Token],
     line: &str,
-    resolve: IfaceResolver,
+    ports: &[Interface],
 ) -> Result<Vec<Candidate>, ParseError> {
     let mut alive: Vec<Candidate> = specs
         .iter()
@@ -340,7 +399,7 @@ fn advance(
                         return Some(c);
                     }
                     let tok = c.spec.toks.get(i)?;
-                    let arg = accept(tok, &token.text, &line[token.start..], resolve)?;
+                    let arg = accept(tok, &token.text, &line[token.start..], ports)?;
                     c.finished = matches!(tok, Tok::Line(_));
                     c.args.push(arg);
                     Some(c)
@@ -360,10 +419,10 @@ pub fn parse(
     specs: &[&'static Spec],
     tokens: &[Token],
     line: &str,
-    resolve: IfaceResolver,
+    ports: &[Interface],
 ) -> Result<Parsed, ParseError> {
     let n = tokens.len();
-    advance(specs, tokens, line, resolve)?
+    advance(specs, tokens, line, ports)?
         .into_iter()
         .find(|c| c.finished || c.spec.toks.len() == n)
         .map(|c| Parsed { cmd: c.spec.cmd, args: c.args })
@@ -375,7 +434,7 @@ pub fn parse(
 pub fn help(
     specs: &[&'static Spec],
     input: &str,
-    resolve: IfaceResolver,
+    ports: &[Interface],
 ) -> Result<Vec<(String, String)>, ParseError> {
     let tokens = tokenize(input);
     let partial = !input.is_empty() && !input.ends_with(char::is_whitespace);
@@ -383,7 +442,7 @@ pub fn help(
 
     if partial {
         let Some((last, before)) = tokens.split_last() else { return Ok(out) };
-        let alive = advance(specs, before, input, resolve)?;
+        let alive = advance(specs, before, input, ports)?;
         let word = last.text.to_ascii_lowercase();
         for c in alive.iter().filter(|c| !c.finished) {
             if let Some(Tok::Kw(k, h)) = c.spec.toks.get(before.len()) {
@@ -397,14 +456,16 @@ pub fn help(
         }
     } else {
         let n = tokens.len();
-        for c in advance(specs, &tokens, input, resolve)? {
-            let entry = if c.finished || c.spec.toks.len() == n {
-                ("<cr>".to_string(), String::new())
+        for c in advance(specs, &tokens, input, ports)? {
+            let entries = if c.finished || c.spec.toks.len() == n {
+                vec![("<cr>".to_string(), String::new())]
             } else {
-                c.spec.toks[n].help_entry()
+                c.spec.toks[n].help_entries(ports)
             };
-            if !out.contains(&entry) {
-                out.push(entry);
+            for entry in entries {
+                if !out.contains(&entry) {
+                    out.push(entry);
+                }
             }
         }
     }
@@ -414,13 +475,13 @@ pub fn help(
 }
 
 /// Tab completion of the last keyword, e.g. `conf` -> `configure `.
-pub fn complete(specs: &[&'static Spec], input: &str, resolve: IfaceResolver) -> Option<String> {
+pub fn complete(specs: &[&'static Spec], input: &str, ports: &[Interface]) -> Option<String> {
     if input.is_empty() || input.ends_with(char::is_whitespace) {
         return None;
     }
     let tokens = tokenize(input);
     let (last, before) = tokens.split_last()?;
-    let alive = advance(specs, before, input, resolve).ok()?;
+    let alive = advance(specs, before, input, ports).ok()?;
     let word = last.text.to_ascii_lowercase();
     let mut keywords: Vec<&str> = alive
         .iter()
@@ -443,16 +504,14 @@ pub fn complete(specs: &[&'static Spec], input: &str, resolve: IfaceResolver) ->
 mod tests {
     use super::*;
 
-    fn no_ifaces(_: &str) -> Option<usize> {
-        None
-    }
+    use crate::addr::MacAddr;
 
-    fn one_iface(s: &str) -> Option<usize> {
-        (s.eq_ignore_ascii_case("g0/0") || s.eq_ignore_ascii_case("gigabitethernet0/0")).then_some(0)
+    fn one_iface() -> Vec<Interface> {
+        vec![Interface::new("GigabitEthernet0/0".into(), MacAddr::ZERO, false)]
     }
 
     fn run(mode: CliMode, line: &str) -> Result<Parsed, ParseError> {
-        parse(&specs_for(mode), &tokenize(line), line, &one_iface)
+        parse(&specs_for(Platform::Router, mode), &tokenize(line), line, &one_iface())
     }
 
     #[test]
@@ -479,10 +538,29 @@ mod tests {
 
     #[test]
     fn help_and_complete() {
-        let specs = specs_for(CliMode::PrivExec);
-        let h = help(&specs, "show ip ", &no_ifaces).unwrap();
+        let specs = specs_for(Platform::Router, CliMode::PrivExec);
+        let h = help(&specs, "show ip ", &[]).unwrap();
         assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["interface", "route"]);
-        assert_eq!(complete(&specs, "conf", &no_ifaces).as_deref(), Some("configure "));
-        assert_eq!(complete(&specs, "c", &no_ifaces), None);
+        assert_eq!(complete(&specs, "conf", &[]).as_deref(), Some("configure "));
+        assert_eq!(complete(&specs, "c", &[]), None);
+    }
+
+    #[test]
+    fn switch_commands() {
+        let ports = vec![
+            Interface::new("FastEthernet0/1".into(), MacAddr::ZERO, true),
+            Interface::new("GigabitEthernet0/1".into(), MacAddr::ZERO, true),
+        ];
+        let specs = specs_for(Platform::Switch, CliMode::GlobalConfig);
+        let parsed = parse(&specs, &tokenize("int fa 0/1"), "int fa 0/1", &ports).unwrap();
+        assert_eq!(parsed.args, vec![Arg::Iface(0)]);
+        let h = help(&specs, "interface ", &ports).unwrap();
+        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["FastEthernet", "GigabitEthernet"]);
+        // Routing commands don't exist on a switch.
+        assert!(parse(&specs, &tokenize("ip route"), "ip route", &ports).is_err());
+        let exec = specs_for(Platform::Switch, CliMode::UserExec);
+        for line in ["sh mac address-table", "sh mac-address-table", "sh mac add"] {
+            assert_eq!(parse(&exec, &tokenize(line), line, &ports).unwrap().cmd, Cmd::ShowMacAddressTable);
+        }
     }
 }

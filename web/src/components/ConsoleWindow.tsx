@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DeviceView } from '../api/protocol';
+import { classfulMask, DEVICE_INFO } from '../lib/devices';
 import { type ConsoleWindow as WindowState, rememberCommand, useEditor } from '../store/editor';
 import { Icon } from './Icon';
 
@@ -17,7 +18,23 @@ export function ConsoleWindows() {
   );
 }
 
-/** A draggable window with the device's CLI and an interface overview. */
+const TABS: Record<DeviceView['kind'], { tab: WindowState['tab']; label: string }[]> = {
+  router: [
+    { tab: 'cli', label: 'CLI' },
+    { tab: 'interfaces', label: '인터페이스' },
+  ],
+  switch: [
+    { tab: 'cli', label: 'CLI' },
+    { tab: 'interfaces', label: '인터페이스' },
+  ],
+  pc: [
+    { tab: 'ipconfig', label: 'IP 설정' },
+    { tab: 'cli', label: '명령 프롬프트' },
+    { tab: 'interfaces', label: '인터페이스' },
+  ],
+};
+
+/** A draggable window with the device's settings, command line and ports. */
 function DeviceWindow({ win, device }: { win: WindowState; device: DeviceView }) {
   const { closeConsole, focusConsole, moveConsole, setConsoleTab } = useEditor.getState();
 
@@ -34,10 +51,13 @@ function DeviceWindow({ win, device }: { win: WindowState; device: DeviceView })
     window.addEventListener('mouseup', onUp);
   };
 
+  const tabs = TABS[device.kind];
+  const tab = tabs.some((t) => t.tab === win.tab) ? win.tab : tabs[0].tab;
+
   return (
     <div className="window" style={{ left: win.x, top: win.y, zIndex: win.z }} onMouseDown={() => focusConsole(win.device)}>
       <div className="window-title" onMouseDown={startDrag}>
-        <Icon name="router" size={18} />
+        <Icon name={DEVICE_INFO[device.kind].icon} size={18} />
         <span>{device.name}</span>
         <small>{device.model}</small>
         <div className="spacer" />
@@ -45,20 +65,32 @@ function DeviceWindow({ win, device }: { win: WindowState; device: DeviceView })
           <Icon name="close" size={18} />
         </button>
       </div>
-      <div className="tabs">
-        <button className={win.tab === 'cli' ? 'active' : ''} onClick={() => setConsoleTab(win.device, 'cli')}>
-          CLI
-        </button>
-        <button className={win.tab === 'interfaces' ? 'active' : ''} onClick={() => setConsoleTab(win.device, 'interfaces')}>
-          인터페이스
-        </button>
+      <div className="tabs" role="tablist">
+        {tabs.map((t) => (
+          <button
+            key={t.tab}
+            role="tab"
+            aria-selected={tab === t.tab}
+            className={tab === t.tab ? 'active' : ''}
+            onClick={() => setConsoleTab(win.device, t.tab)}
+          >
+            {t.label}
+          </button>
+        ))}
       </div>
-      {win.tab === 'cli' ? <Terminal device={device.id} /> : <InterfaceTable device={device} />}
+      {tab === 'cli' && <Terminal device={device.id} ios={device.kind !== 'pc'} />}
+      {tab === 'ipconfig' && <IpConfigForm device={device} />}
+      {tab === 'interfaces' && <InterfaceTable device={device} />}
     </div>
   );
 }
 
-function Terminal({ device }: { device: number }) {
+/**
+ * A device console. IOS devices (`ios`) show `?` help as soon as `?` is
+ * typed and complete keywords with Tab; the PC command prompt does neither.
+ * Ctrl+C stops a running ping or tracert on both.
+ */
+function Terminal({ device, ios }: { device: number; ios: boolean }) {
   const data = useEditor((s) => s.consoles[device]);
   const send = useEditor((s) => s.send);
   const [input, setInput] = useState('');
@@ -67,11 +99,12 @@ function Terminal({ device }: { device: number }) {
   const historyPos = useRef<number | null>(null);
   const outRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const busy = data?.busy ?? false;
 
   useLayoutEffect(() => {
     const el = outRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [data?.text, data?.busy]);
+  }, [data?.text, busy]);
 
   // After `?` help or Tab, the server hands back the line to continue.
   useEffect(() => {
@@ -80,12 +113,33 @@ function Terminal({ device }: { device: number }) {
 
   useEffect(() => inputRef.current?.focus(), []);
 
+  // The input is hidden while a command runs; keep keyboard focus in this
+  // console (for Ctrl+C) and give it back to the input afterwards.
+  useEffect(() => {
+    const out = outRef.current;
+    const focusHere = out?.contains(document.activeElement) || document.activeElement === document.body;
+    if (!focusHere) return;
+    if (busy) out?.focus();
+    else inputRef.current?.focus();
+  }, [busy]);
+
   const submit = (line: string) => {
     send({ type: 'console_input', device, line });
     setInput('');
   };
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const onKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.ctrlKey && e.key.toLowerCase() === 'c') {
+      // Leave Ctrl+C alone while text is selected so copying still works.
+      const selected = !window.getSelection()?.isCollapsed;
+      const field = inputRef.current;
+      const fieldSelection = field && field.selectionStart !== field.selectionEnd;
+      if (selected || fieldSelection) return;
+      e.preventDefault();
+      send({ type: 'console_break', device });
+      return;
+    }
+    if (busy || e.target !== inputRef.current) return;
     switch (e.key) {
       case 'Enter':
         e.preventDefault();
@@ -94,13 +148,14 @@ function Terminal({ device }: { device: number }) {
         submit(input);
         break;
       case '?':
+        if (!ios) break;
         // Like IOS, `?` shows help immediately without Enter.
         e.preventDefault();
         submit(input + '?');
         break;
       case 'Tab':
         e.preventDefault();
-        send({ type: 'console_complete', device, line: input });
+        if (ios) send({ type: 'console_complete', device, line: input });
         break;
       case 'ArrowUp':
       case 'ArrowDown': {
@@ -116,36 +171,107 @@ function Terminal({ device }: { device: number }) {
   };
 
   return (
-    <div className="terminal" ref={outRef} onClick={() => window.getSelection()?.isCollapsed && inputRef.current?.focus()}>
+    <div
+      className={`terminal ${ios ? '' : 'prompt'}`}
+      ref={outRef}
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
+      onClick={() => window.getSelection()?.isCollapsed && (busy ? outRef.current?.focus() : inputRef.current?.focus())}
+    >
       <pre>{data?.text ?? ''}</pre>
-      <div className={`input-line ${data?.busy ? 'busy' : ''}`}>
+      <div className={`input-line ${busy ? 'busy' : ''}`}>
         <span>{data?.prompt}</span>
         <input
           ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          onKeyDown={onKeyDown}
           spellCheck={false}
           autoComplete="off"
-          aria-label="CLI 입력"
+          aria-label={ios ? 'CLI 입력' : '명령 입력'}
         />
       </div>
+      {busy && <div className="busy-hint">실행 중이에요. Ctrl+C로 멈출 수 있어요.</div>}
     </div>
   );
 }
 
+/** A PC's IP address, subnet mask and default gateway. */
+function IpConfigForm({ device }: { device: DeviceView }) {
+  const edit = useEditor((s) => s.edit);
+  const port = device.interfaces[0];
+  const saved = { ip: port?.ip ?? '', mask: port?.mask ?? '', gateway: device.gateway ?? '' };
+  const [form, setForm] = useState(saved);
+  const savedKey = `${saved.ip}|${saved.mask}|${saved.gateway}`;
+
+  // Show the new values when they change elsewhere (e.g. `ipconfig` in the prompt).
+  useEffect(() => setForm(saved), [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const dirty = form.ip !== saved.ip || form.mask !== saved.mask || form.gateway !== saved.gateway;
+
+  const apply = (e: React.FormEvent) => {
+    e.preventDefault();
+    edit({ type: 'set_pc_ip', device: device.id, ...form });
+  };
+
+  const field = (key: keyof typeof form, label: string, placeholder: string, extra?: Partial<React.InputHTMLAttributes<HTMLInputElement>>) => (
+    <label className="field">
+      <span>{label}</span>
+      <input
+        className="mono"
+        value={form[key]}
+        placeholder={placeholder}
+        spellCheck={false}
+        autoComplete="off"
+        onChange={(e) => setForm({ ...form, [key]: e.target.value.trim() })}
+        {...extra}
+      />
+    </label>
+  );
+
+  return (
+    <form className="ip-form" onSubmit={apply}>
+      <p className="muted">
+        {port?.name} · MAC <span className="mono">{port?.mac}</span>
+      </p>
+      {field('ip', 'IP 주소', '예: 192.168.1.10', {
+        autoFocus: true,
+        // Like most simulators, suggest the classful mask once an address is typed.
+        onBlur: () => !form.mask && form.ip && setForm({ ...form, mask: classfulMask(form.ip) }),
+      })}
+      {field('mask', '서브넷 마스크', '예: 255.255.255.0')}
+      {field('gateway', '기본 게이트웨이', '비워 두면 같은 네트워크 안에서만 통신해요')}
+      <div className="form-actions">
+        <button type="submit" className="btn primary" disabled={!dirty}>
+          적용
+        </button>
+        <button type="button" className="btn" disabled={!dirty} onClick={() => setForm(saved)}>
+          되돌리기
+        </button>
+        <span className="muted">{dirty ? '적용하지 않은 변경이 있어요.' : '적용됨'}</span>
+      </div>
+    </form>
+  );
+}
+
 function InterfaceTable({ device }: { device: DeviceView }) {
+  const hasIp = device.kind !== 'switch';
   return (
     <div className="iface-table">
       <p className="muted">
-        hostname <strong>{device.hostname}</strong> · 설정은 CLI 탭에서 할 수 있어요.
+        {device.kind === 'pc' ? (
+          <>IP 설정 탭이나 명령 프롬프트의 ipconfig로 주소를 바꿀 수 있어요.</>
+        ) : (
+          <>
+            hostname <strong>{device.hostname}</strong> · 설정은 CLI 탭에서 할 수 있어요.
+          </>
+        )}
       </p>
       <table>
         <thead>
           <tr>
             <th>포트</th>
             <th>상태</th>
-            <th>IP 주소</th>
+            {hasIp && <th>IP 주소</th>}
             <th>MAC</th>
           </tr>
         </thead>
@@ -154,11 +280,9 @@ function InterfaceTable({ device }: { device: DeviceView }) {
             <tr key={i.index}>
               <td>{i.name}</td>
               <td>
-                <span className={`state ${i.oper_up ? 'up' : 'down'}`}>
-                  {i.oper_up ? 'up' : i.admin_up ? 'down' : 'shutdown'}
-                </span>
+                <PortStatus port={i} />
               </td>
-              <td className="mono">{i.ip ? `${i.ip}/${i.prefix}` : '—'}</td>
+              {hasIp && <td className="mono">{i.ip ? `${i.ip}/${i.prefix}` : '—'}</td>}
               <td className="mono">{i.mac}</td>
             </tr>
           ))}
@@ -166,4 +290,10 @@ function InterfaceTable({ device }: { device: DeviceView }) {
       </table>
     </div>
   );
+}
+
+function PortStatus({ port }: { port: DeviceView['interfaces'][number] }) {
+  if (port.oper_up && port.blocking) return <span className="state blocking">blocking (STP)</span>;
+  if (port.oper_up) return <span className="state up">up</span>;
+  return <span className="state down">{port.admin_up ? 'down' : 'shutdown'}</span>;
 }

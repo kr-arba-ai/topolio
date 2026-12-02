@@ -23,6 +23,18 @@ cargo run --release
 | `NETSIM_ADDR` | `127.0.0.1:8080` | 서버 주소 |
 | `NETSIM_WEB_DIR` | `web/dist` | 빌드된 클라이언트 위치 |
 | `NETSIM_DATA_DIR` | `./data` | 토폴로지 저장 위치 |
+| `NETSIM_DB` | `<NETSIM_DATA_DIR>/netsim.db` | 계정·로그인·작업공간 SQLite 파일 |
+
+### 계정과 작업공간
+
+- 처음 실행하면 SQLite 테스트 DB가 만들어지고 테스트 계정 `user1` ~ `user10`(비밀번호 `1234`)이 생깁니다.
+  로그인 전부터 있던 토폴로지(`default` 작업공간)는 user1의 "기본 작업공간"이 됩니다.
+- 화면: `/` 메인 → `/login`, `/signup` → `/workspaces` 내 작업공간 목록 → `/w/{작업공간}/t/default` 편집기.
+- 작업공간은 사용자별입니다. 서버가 모든 작업공간 API와 웹소켓 접속에서 소유자를 확인하므로
+  다른 사람의 작업공간은 주소를 알아도 열리지 않습니다(404).
+- 로그인은 HttpOnly 쿠키 `netsim_session`(30일)이고 비밀번호는 Argon2로 해시해 저장합니다.
+- 시뮬레이션은 누군가 편집 화면을 열 때만 돌아갑니다. 마지막 탭이 닫히고 30초가 지나면
+  저장 후 메모리에서 내립니다.
 
 테스트: `cargo test` (엔진: CLI 파서, 라우터 ping·정적 라우팅, 스위치를 거친 PC ping, 스패닝 트리, tracert 등)
 
@@ -45,7 +57,8 @@ crates/sim      시뮬레이션 엔진 (네트워크/HTTP를 모르는 순수 Ru
   view.rs         클라이언트로 보내는 읽기 전용 스냅샷
 crates/server   axum 서버
   domain.rs       사용자 → 워크스페이스 → 토폴로지 식별자
-  auth.rs         현재 사용자/권한 (지금은 로컬 사용자 1명, 로그인 붙일 자리)
+  db.rs           계정·로그인 세션·작업공간 (Database 트레이트 + SQLite 구현)
+  auth.rs         세션 쿠키 → 현재 사용자
   store.rs        저장소 인터페이스 + JSON 파일 구현
   session.rs      열려 있는 토폴로지 1개 = 세션 1개, 시계 구동·브로드캐스트·자동 저장
   protocol.rs     웹소켓 메시지 정의
@@ -53,7 +66,7 @@ web/            React + TypeScript + Vite
   src/api         프로토콜 타입, 웹소켓 연결(자동 재접속)
   src/store       Zustand 상태 (토폴로지, 도구, 이벤트 목록, 필터, 콘솔 창)
   src/components  캔버스, 팔레트, 패킷 애니메이션, 이벤트 패널, CLI 창
-  src/pages       화면 단위 (지금은 편집기. 로그인·워크스페이스 화면이 여기에 추가됨)
+  src/pages       화면 단위: 메인, 로그인/회원가입, 작업공간 목록, 편집기
 ```
 
 ### 왜 서버에서 돌리나
@@ -65,8 +78,8 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
 
 ### 나중을 위한 자리
 
-- 로그인: `auth.rs`의 `current_user`가 세션 쿠키를 읽도록 바꾸면 됩니다.
-- 워크스페이스 화면: 이미 모든 URL이 `/w/{workspace}/t/{topology}` 형태이고,
+- 실제 DB(PostgreSQL 등): `db.rs`의 `Database` 트레이트를 구현하고 `main.rs`에서 `SqliteDb` 대신 넣으면 됩니다.
+- 작업공간 안에 토폴로지 여러 개: URL이 이미 `/w/{workspace}/t/{topology}` 형태이고
   `GET /api/workspaces/{ws}/topologies`가 저장된 목록을 돌려줍니다.
 - DB 저장: `TopologyStore` 트레이트를 구현하면 됩니다.
 - 새 장치: `device.rs`의 `DeviceKind`와 `Node`에 추가합니다. 장치는 "할 일 목록"(`Action`)만

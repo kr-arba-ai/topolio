@@ -11,12 +11,16 @@ use netsim_sim::undo::{Op, UndoHistory};
 use netsim_sim::{SimEvent, Topology};
 use std::net::Ipv4Addr;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 const TICK: Duration = Duration::from_millis(15);
 const AUTOSAVE_AFTER: Duration = Duration::from_secs(5);
+/// A topology nobody has open is saved and unloaded after this long. The
+/// wait lets a page reload reconnect without restarting the simulation.
+const UNLOAD_AFTER: Duration = Duration::from_secs(30);
 
 pub struct Session {
     pub key: TopologyKey,
@@ -25,6 +29,8 @@ pub struct Session {
     tx: broadcast::Sender<Arc<str>>,
     started: Instant,
     store: Arc<dyn TopologyStore>,
+    /// Browser tabs connected right now.
+    clients: AtomicUsize,
 }
 
 struct State {
@@ -44,6 +50,7 @@ impl Session {
             tx,
             started: Instant::now(),
             store,
+            clients: AtomicUsize::new(0),
         })
     }
 
@@ -165,6 +172,18 @@ impl Session {
         replies
     }
 
+    /// Saves now if anything changed since the last save.
+    fn save_if_unsaved(&self) {
+        let mut state = self.lock();
+        if state.unsaved_since.is_none() {
+            return;
+        }
+        match self.store.save(&self.key, &state.topology) {
+            Ok(()) => state.unsaved_since = None,
+            Err(e) => tracing::warn!("saving {:?} failed: {e}", self.key),
+        }
+    }
+
     /// Advances the clock and broadcasts the results; also autosaves.
     fn tick(&self) {
         let mut state = self.lock();
@@ -244,8 +263,39 @@ impl Sessions {
         &self.store
     }
 
+    /// A browser tab connected: returns the running session, loading or
+    /// creating the topology first. Pair with [`Sessions::leave`].
+    pub fn join(&self, key: TopologyKey) -> std::io::Result<Arc<Session>> {
+        let session = self.get_or_open(key)?;
+        session.clients.fetch_add(1, Ordering::SeqCst);
+        Ok(session)
+    }
+
+    /// A browser tab disconnected. When nobody is left, the topology is
+    /// saved and dropped from memory a little later, which also stops its
+    /// clock: nothing is simulated for a topology no one has open.
+    pub fn leave(self: &Arc<Self>, session: Arc<Session>) {
+        if session.clients.fetch_sub(1, Ordering::SeqCst) != 1 {
+            return;
+        }
+        let sessions = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(UNLOAD_AFTER).await;
+            let mut open = sessions.open.lock().unwrap_or_else(|p| p.into_inner());
+            // Someone may have come back meanwhile.
+            if session.clients.load(Ordering::SeqCst) > 0 {
+                return;
+            }
+            session.save_if_unsaved();
+            if open.get(&session.key).is_some_and(|s| Arc::ptr_eq(s, &session)) {
+                open.remove(&session.key);
+                tracing::info!("unloaded {:?} (no one connected)", session.key);
+            }
+        });
+    }
+
     /// Returns the running session, loading or creating the topology first.
-    pub fn get_or_open(&self, key: TopologyKey) -> std::io::Result<Arc<Session>> {
+    fn get_or_open(&self, key: TopologyKey) -> std::io::Result<Arc<Session>> {
         let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(s) = open.get(&key) {
             return Ok(s.clone());

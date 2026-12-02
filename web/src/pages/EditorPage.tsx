@@ -1,6 +1,8 @@
-import { useEffect } from 'react';
-import { useParams } from 'react-router';
+import { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router';
 import { Connection, topologySocketUrl } from '../api/connection';
+import { api, ApiError } from '../api/rest';
+import { Brand } from '../components/SiteParts';
 import { Canvas } from '../components/Canvas';
 import { ConsoleWindows } from '../components/ConsoleWindow';
 import { EventPanel } from '../components/EventPanel';
@@ -11,8 +13,24 @@ import { useEditor } from '../store/editor';
 /** The topology editor: canvas, palette, packet events and console windows. */
 export function EditorPage() {
   const { workspace = 'default', topology = 'default' } = useParams();
+  // Checked over HTTP first, so a workspace that does not exist (or belongs
+  // to someone else) shows a message instead of a socket that keeps failing.
+  const [access, setAccess] = useState<'checking' | 'ok' | 'missing'>('checking');
 
   useEffect(() => {
+    let current = true;
+    setAccess('checking');
+    api.workspace(workspace).then(
+      () => current && setAccess('ok'),
+      (e) => current && setAccess(e instanceof ApiError && (e.status === 404 || e.status === 400) ? 'missing' : 'ok'),
+    );
+    return () => {
+      current = false;
+    };
+  }, [workspace]);
+
+  useEffect(() => {
+    if (access !== 'ok') return;
     const { receive, setStatus } = useEditor.getState();
     const conn = new Connection(topologySocketUrl(workspace, topology), receive, setStatus);
     useEditor.setState({
@@ -25,7 +43,7 @@ export function EditorPage() {
       windows: [],
     });
     return () => conn.close();
-  }, [workspace, topology]);
+  }, [workspace, topology, access]);
 
   // Ctrl+S saves; Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo and redo canvas
   // edits, except while typing in a field, where they edit the text.
@@ -53,6 +71,9 @@ export function EditorPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  if (access === 'missing') return <WorkspaceMissing />;
+  if (access === 'checking') return <div className="page-loading">불러오는 중…</div>;
+
   return (
     <div className="app">
       <TopBar />
@@ -65,6 +86,23 @@ export function EditorPage() {
       </main>
       <ConsoleWindows />
       <Toast />
+    </div>
+  );
+}
+
+function WorkspaceMissing() {
+  return (
+    <div className="site site-app">
+      <header className="site-header">
+        <Brand to="/workspaces" />
+      </header>
+      <main className="ws-main ws-missing">
+        <h1>작업공간을 찾을 수 없어요</h1>
+        <p className="muted">없는 작업공간이거나 다른 사용자의 작업공간이에요.</p>
+        <Link to="/workspaces" className="sbtn sbtn-primary">
+          내 작업공간으로
+        </Link>
+      </main>
     </div>
   );
 }

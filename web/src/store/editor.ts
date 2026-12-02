@@ -67,6 +67,7 @@ interface EditorState {
   saveState: 'saved' | 'unsaved';
   user: User | null;
   workspace: string;
+  workspaceName: string;
   topologyId: string;
   topology: TopologyView | null;
   /** Canvas edits the server can undo / redo (Ctrl+Z / Ctrl+Y). */
@@ -115,6 +116,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   saveState: 'saved',
   user: null,
   workspace: '',
+  workspaceName: '',
   topologyId: '',
   topology: null,
   canUndo: false,
@@ -136,7 +138,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   receive: (msg) => {
     switch (msg.type) {
       case 'hello':
-        set({ user: msg.user, workspace: msg.workspace, topologyId: msg.topology });
+        set({ user: msg.user, workspace: msg.workspace, workspaceName: msg.workspace_name, topologyId: msg.topology });
         // Re-attach console windows that were open before a reconnect.
         for (const w of get().windows) get().send({ type: 'console_open', device: w.device });
         break;

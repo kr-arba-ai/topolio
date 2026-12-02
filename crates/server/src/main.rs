@@ -1,6 +1,9 @@
 //! NetSim server.
 //!
+//! * `POST /api/auth/login`, `/api/auth/signup`, `/api/auth/logout`
 //! * `GET  /api/me`                                   current user
+//! * `GET  /api/workspaces`, `POST /api/workspaces`   the user's workspaces
+//! * `GET  /api/workspaces/{ws}`                      one workspace
 //! * `GET  /api/workspaces/{ws}/topologies`           saved topologies
 //! * `GET  /ws/workspaces/{ws}/topologies/{id}`       live session (WebSocket)
 //! * everything else: the built web client (`web/dist`)
@@ -9,8 +12,11 @@
 //! * `NETSIM_ADDR`     listen address, default `127.0.0.1:8080`
 //! * `NETSIM_WEB_DIR`  built client directory, default `<repo>/web/dist`
 //! * `NETSIM_DATA_DIR` where topologies are saved, default `./data`
+//! * `NETSIM_DB`       SQLite file with accounts and workspaces,
+//!   default `<data dir>/netsim.db` (test accounts user1..user10 / 1234)
 
 mod auth;
+mod db;
 mod domain;
 mod protocol;
 mod session;
@@ -18,13 +24,15 @@ mod store;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use domain::{Slug, TopologyKey};
+use db::{Database, DbError, SqliteDb};
+use domain::{Slug, TopologyKey, User};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{ClientMsg, ServerMsg};
+use serde::Deserialize;
 use session::{Session, Sessions};
 use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
@@ -33,6 +41,7 @@ use tower_http::services::{ServeDir, ServeFile};
 #[derive(Clone)]
 struct App {
     sessions: Arc<Sessions>,
+    db: Arc<dyn Database>,
 }
 
 #[tokio::main]
@@ -47,40 +56,189 @@ async fn main() {
     let web_dir = std::env::var("NETSIM_WEB_DIR")
         .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist").into());
     let data_dir = std::env::var("NETSIM_DATA_DIR").unwrap_or_else(|_| "data".into());
+    let db_path = std::env::var("NETSIM_DB").unwrap_or_else(|_| format!("{data_dir}/netsim.db"));
 
+    let db = SqliteDb::open(std::path::Path::new(&db_path)).expect("cannot open the database");
     let store = Arc::new(store::FileStore::new(data_dir));
-    let app = App { sessions: Arc::new(Sessions::new(store)) };
+    let app = App { sessions: Arc::new(Sessions::new(store)), db: Arc::new(db) };
 
     // Unknown paths fall back to index.html so client-side routes work.
     let client = ServeDir::new(&web_dir).fallback(ServeFile::new(format!("{web_dir}/index.html")));
 
     let router = Router::new()
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/signup", post(signup))
+        .route("/api/auth/logout", post(logout))
         .route("/api/me", get(me))
+        .route("/api/workspaces", get(list_workspaces).post(create_workspace))
+        .route("/api/workspaces/{ws}", get(get_workspace))
         .route("/api/workspaces/{ws}/topologies", get(list_topologies))
         .route("/ws/workspaces/{ws}/topologies/{id}", get(open_topology))
         .fallback_service(client)
         .with_state(app);
 
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("cannot bind address");
-    tracing::info!("NetSim listening on http://{addr} (client from {web_dir})");
+    tracing::info!("NetSim listening on http://{addr} (client from {web_dir}, database {db_path})");
     axum::serve(listener, router).await.expect("server error");
 }
 
-async fn me(headers: HeaderMap) -> Response {
-    match auth::current_user(&headers) {
-        Some(user) => Json(user).into_response(),
-        None => StatusCode::UNAUTHORIZED.into_response(),
+// ----- errors ---------------------------------------------------------------
+
+/// A JSON `{ "error": "..." }` response.
+fn error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(serde_json::json!({ "error": message.into() }))).into_response()
+}
+
+fn db_error(e: DbError) -> Response {
+    tracing::error!("{e}");
+    error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+fn unauthorized() -> Response {
+    error(StatusCode::UNAUTHORIZED, "로그인이 필요합니다.")
+}
+
+/// The logged-in user, or a 401 response.
+fn require_user(app: &App, headers: &HeaderMap) -> Result<User, Response> {
+    auth::current_user(app.db.as_ref(), headers).ok_or_else(unauthorized)
+}
+
+// ----- accounts ---------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct LoginForm {
+    username: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct SignupForm {
+    username: String,
+    password: String,
+    #[serde(default)]
+    display_name: String,
+}
+
+/// Logs the user in: a session cookie plus the user as JSON.
+fn logged_in(app: &App, user: User) -> Response {
+    match app.db.create_session(&user) {
+        Ok(token) => ([(header::SET_COOKIE, auth::login_cookie(&token))], Json(user)).into_response(),
+        Err(e) => db_error(e),
+    }
+}
+
+async fn login(State(app): State<App>, Json(form): Json<LoginForm>) -> Response {
+    let db = app.db.clone();
+    let username = form.username.trim().to_lowercase();
+    // Checking a password hash is deliberately slow; keep it off the async workers.
+    let checked = tokio::task::spawn_blocking(move || db.check_login(&username, &form.password)).await;
+    match checked {
+        Ok(Ok(Some(user))) => logged_in(&app, user),
+        Ok(Ok(None)) => error(StatusCode::UNAUTHORIZED, "아이디 또는 비밀번호가 올바르지 않습니다."),
+        Ok(Err(e)) => db_error(e),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn signup(State(app): State<App>, Json(form): Json<SignupForm>) -> Response {
+    let username = form.username.trim().to_lowercase();
+    let valid_name = (3..=32).contains(&username.len())
+        && username.starts_with(|c: char| c.is_ascii_lowercase())
+        && username.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    let Some(username) = Slug::parse(&username).filter(|_| valid_name) else {
+        return error(StatusCode::BAD_REQUEST, "아이디는 영문 소문자로 시작하는 3~32자(영문 소문자, 숫자, -, _)여야 합니다.");
+    };
+    if form.password.chars().count() < 4 {
+        return error(StatusCode::BAD_REQUEST, "비밀번호는 4자 이상이어야 합니다.");
+    }
+    let display_name = match form.display_name.trim() {
+        "" => username.to_string(),
+        name => name.chars().take(40).collect(),
+    };
+    let db = app.db.clone();
+    let created = tokio::task::spawn_blocking(move || db.create_user(&username, &display_name, &form.password)).await;
+    match created {
+        Ok(Ok(user)) => logged_in(&app, user),
+        Ok(Err(DbError::UsernameTaken)) => error(StatusCode::CONFLICT, DbError::UsernameTaken.to_string()),
+        Ok(Err(e)) => db_error(e),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Some(token) = auth::session_token(&headers) {
+        let _ = app.db.delete_session(&token);
+    }
+    ([(header::SET_COOKIE, auth::logout_cookie())], StatusCode::NO_CONTENT).into_response()
+}
+
+async fn me(State(app): State<App>, headers: HeaderMap) -> Response {
+    match require_user(&app, &headers) {
+        Ok(user) => Json(user).into_response(),
+        Err(r) => r,
+    }
+}
+
+// ----- workspaces -------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct NewWorkspace {
+    name: String,
+}
+
+async fn list_workspaces(State(app): State<App>, headers: HeaderMap) -> Response {
+    let user = match require_user(&app, &headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match app.db.workspaces(&user) {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => db_error(e),
+    }
+}
+
+async fn create_workspace(State(app): State<App>, headers: HeaderMap, Json(form): Json<NewWorkspace>) -> Response {
+    let user = match require_user(&app, &headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let name = form.name.trim();
+    if name.is_empty() || name.chars().count() > 40 {
+        return error(StatusCode::BAD_REQUEST, "작업공간 이름은 1~40자로 입력하세요.");
+    }
+    match app.db.create_workspace(&user, name) {
+        Ok(ws) => (StatusCode::CREATED, Json(ws)).into_response(),
+        Err(e) => db_error(e),
+    }
+}
+
+/// The workspace if the logged-in user may open it, else an error response.
+fn open_workspace(app: &App, headers: &HeaderMap, ws: &str) -> Result<(User, db::Workspace), Response> {
+    let user = require_user(app, headers)?;
+    let not_found = || error(StatusCode::NOT_FOUND, "작업공간을 찾을 수 없습니다.");
+    let id = Slug::parse(ws).ok_or_else(not_found)?;
+    match app.db.workspace(&user, &id) {
+        Ok(Some(ws)) => Ok((user, ws)),
+        Ok(None) => Err(not_found()),
+        Err(e) => Err(db_error(e)),
+    }
+}
+
+async fn get_workspace(State(app): State<App>, Path(ws): Path<String>, headers: HeaderMap) -> Response {
+    match open_workspace(&app, &headers, &ws) {
+        Ok((_, ws)) => Json(ws).into_response(),
+        Err(r) => r,
     }
 }
 
 async fn list_topologies(State(app): State<App>, Path(ws): Path<String>, headers: HeaderMap) -> Response {
-    let Some(user) = auth::current_user(&headers) else { return StatusCode::UNAUTHORIZED.into_response() };
-    let Some(ws) = Slug::parse(&ws).filter(|w| auth::can_open_workspace(&user, w)) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let ws = match open_workspace(&app, &headers, &ws) {
+        Ok((_, ws)) => ws,
+        Err(r) => return r,
     };
-    match app.sessions.store().list(&ws) {
+    match app.sessions.store().list(&ws.id) {
         Ok(list) => Json(list).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -90,24 +248,30 @@ async fn open_topology(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    let Some(user) = auth::current_user(&headers) else { return StatusCode::UNAUTHORIZED.into_response() };
-    let (Some(workspace), Some(topology)) = (Slug::parse(&ws), Slug::parse(&id)) else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let (user, workspace) = match open_workspace(&app, &headers, &ws) {
+        Ok(found) => found,
+        Err(r) => return r,
     };
-    if !auth::can_open_workspace(&user, &workspace) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let session = match app.sessions.get_or_open(TopologyKey { workspace, topology }) {
-        Ok(s) => s,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    };
+    let Some(topology) = Slug::parse(&id) else { return StatusCode::BAD_REQUEST.into_response() };
+    let key = TopologyKey { workspace: workspace.id.clone(), topology };
     let hello = ServerMsg::Hello {
         user,
-        workspace: session.key.workspace.to_string(),
-        topology: session.key.topology.to_string(),
+        workspace: key.workspace.to_string(),
+        workspace_name: workspace.name,
+        topology: key.topology.to_string(),
         link_delay_ms: netsim_sim::LINK_DELAY_MS,
     };
-    upgrade.on_upgrade(move |socket| client_loop(socket, session, hello))
+    let sessions = app.sessions.clone();
+    // The topology is loaded when the first tab connects and unloaded some
+    // time after the last one leaves (see `Sessions::leave`).
+    upgrade.on_upgrade(move |socket| async move {
+        let session = match sessions.join(key) {
+            Ok(s) => s,
+            Err(e) => return tracing::error!("cannot open topology: {e}"),
+        };
+        client_loop(socket, session.clone(), hello).await;
+        sessions.leave(session);
+    })
 }
 
 /// Relays between one browser tab and its session.

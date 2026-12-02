@@ -101,7 +101,7 @@ export interface Endpoint {
 }
 
 export type ServerMsg =
-  | { type: 'hello'; user: User; workspace: string; topology: string; link_delay_ms: number }
+  | { type: 'hello'; user: User; workspace: string; workspace_name: string; topology: string; link_delay_ms: number }
   | { type: 'snapshot'; topology: TopologyView; can_undo: boolean; can_redo: boolean }
   | { type: 'console'; device: DeviceId; text: string }
   | { type: 'console_clear'; device: DeviceId }

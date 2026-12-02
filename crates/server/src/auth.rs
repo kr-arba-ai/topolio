@@ -1,21 +1,40 @@
-//! Who is making a request, and what they may open.
+//! Who is making a request: the login session cookie.
 //!
-//! Phase 1 has no login: everyone is the local user and owns the default
-//! workspace. When login arrives, `current_user` reads a session cookie and
-//! `can_open_workspace` checks membership; callers stay the same.
+//! Logging in creates a session in the [`Database`] and hands its random
+//! token to the browser as an HttpOnly cookie; every request (including the
+//! WebSocket upgrade) is matched to its user through that cookie.
 
-use crate::domain::{Slug, User, WorkspaceId};
-use axum::http::HeaderMap;
+use crate::db::{Database, SESSION_DAYS};
+use crate::domain::User;
+use axum::http::{header, HeaderMap, HeaderValue};
 
-pub const DEFAULT_WORKSPACE: &str = "default";
+pub const SESSION_COOKIE: &str = "netsim_session";
 
-pub fn current_user(_headers: &HeaderMap) -> Option<User> {
-    Some(User {
-        id: Slug::parse("local").expect("valid slug"),
-        display_name: "Local user".into(),
-    })
+/// The session token from the `Cookie` header, if any.
+pub fn session_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == SESSION_COOKIE)
+        .map(|(_, value)| value.to_string())
 }
 
-pub fn can_open_workspace(_user: &User, workspace: &WorkspaceId) -> bool {
-    workspace.as_str() == DEFAULT_WORKSPACE
+pub fn current_user(db: &dyn Database, headers: &HeaderMap) -> Option<User> {
+    let token = session_token(headers)?;
+    db.session_user(&token).ok().flatten()
+}
+
+/// `Set-Cookie` that logs the browser in.
+pub fn login_cookie(token: &str) -> HeaderValue {
+    let max_age = SESSION_DAYS * 86_400;
+    HeaderValue::from_str(&format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"))
+        .expect("token is hex")
+}
+
+/// `Set-Cookie` that logs the browser out.
+pub fn logout_cookie() -> HeaderValue {
+    HeaderValue::from_static("netsim_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
 }

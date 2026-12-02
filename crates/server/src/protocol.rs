@@ -32,7 +32,7 @@ pub enum ClientMsg {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
-    Hello { user: User, workspace: String, topology: String, link_delay_ms: u64 },
+    Hello { user: User, workspace: String, workspace_name: String, topology: String, link_delay_ms: u64 },
     /// The whole topology, and whether there is anything to undo/redo.
     Snapshot { topology: TopologyView, can_undo: bool, can_redo: bool },
     Console { device: DeviceId, text: String },

@@ -20,7 +20,26 @@ export type Tool =
   | { kind: 'place'; device: DeviceKind }
   | { kind: 'cable'; cable: CableChoice; from?: Endpoint };
 
-export type Selection = { kind: 'device'; id: DeviceId } | { kind: 'link'; id: LinkId } | null;
+export type Selection =
+  | { kind: 'device'; id: DeviceId }
+  /** Two or more devices, picked with a Ctrl+drag box or Ctrl+click. */
+  | { kind: 'devices'; ids: DeviceId[] }
+  | { kind: 'link'; id: LinkId }
+  | null;
+
+/** The devices in a selection (empty for a cable). */
+export function selectedDevices(selection: Selection): DeviceId[] {
+  if (selection?.kind === 'device') return [selection.id];
+  if (selection?.kind === 'devices') return selection.ids;
+  return [];
+}
+
+/** The selection for a list of devices: none, one, or several. */
+export function deviceSelection(ids: DeviceId[]): Selection {
+  if (ids.length === 0) return null;
+  if (ids.length === 1) return { kind: 'device', id: ids[0] };
+  return { kind: 'devices', ids };
+}
 
 export interface ConsoleData {
   text: string;
@@ -93,7 +112,8 @@ interface EditorState {
   setStatus: (s: ConnectionStatus) => void;
   edit: (msg: ClientMsg) => void;
   /** Moves a device locally right away, then tells the server. */
-  moveDevice: (id: DeviceId, x: number, y: number) => void;
+  /** Moves one or more devices; several at once are one undo step. */
+  moveDevices: (moves: { id: DeviceId; x: number; y: number }[]) => void;
   setTool: (tool: Tool) => void;
   select: (s: Selection) => void;
   toggleKind: (kind: string) => void;
@@ -146,15 +166,19 @@ export const useEditor = create<EditorState>()((set, get) => ({
         const ids = new Set(msg.topology.devices.map((d) => d.id));
         const linkIds = new Set(msg.topology.links.map((l) => l.id));
         const { selection, windows } = get();
-        const selectionGone =
-          (selection?.kind === 'device' && !ids.has(selection.id)) ||
-          (selection?.kind === 'link' && !linkIds.has(selection.id));
+        // Drop devices or cables that no longer exist from the selection.
+        const kept =
+          selection?.kind === 'link'
+            ? linkIds.has(selection.id)
+              ? selection
+              : null
+            : deviceSelection(selectedDevices(selection).filter((id) => ids.has(id)));
         set({
           topology: msg.topology,
           canUndo: msg.can_undo,
           canRedo: msg.can_redo,
           windows: windows.filter((w) => ids.has(w.device)),
-          selection: selectionGone ? null : selection,
+          selection: kept,
         });
         break;
       }
@@ -196,15 +220,21 @@ export const useEditor = create<EditorState>()((set, get) => ({
     set({ saveState: 'unsaved' });
   },
 
-  moveDevice: (id, x, y) => {
-    // Update our copy first so the node doesn't jump back to its old spot
+  moveDevices: (moves) => {
+    if (moves.length === 0) return;
+    // Update our copy first so the nodes don't jump back to their old spots
     // while the server's snapshot is on its way.
     const topology = get().topology;
     if (topology) {
-      const devices = topology.devices.map((d) => (d.id === id ? { ...d, x, y } : d));
+      const to = new Map(moves.map((m) => [m.id, m]));
+      const devices = topology.devices.map((d) => {
+        const m = to.get(d.id);
+        return m ? { ...d, x: m.x, y: m.y } : d;
+      });
       set({ topology: { ...topology, devices } });
     }
-    get().edit({ type: 'move_device', id, x, y });
+    if (moves.length === 1) get().edit({ type: 'move_device', ...moves[0] });
+    else get().edit({ type: 'move_devices', moves });
   },
 
   setTool: (tool) => set({ tool }),

@@ -1126,5 +1126,33 @@ mod tests {
         history.record(t.run_op(Op::Move { id: pc1, x: 1.0, y: 1.0 }).unwrap());
         assert!(!history.can_redo());
     }
+
+    #[test]
+    fn a_multi_selection_moves_and_deletes_as_one_undo_step() {
+        use crate::undo::{Op, UndoHistory};
+        let mut t = crate::lab::rstp_lab();
+        crate::lab::run_for(&mut t, 3_000);
+        let mut history = UndoHistory::default();
+        let original_links = link_states(&t);
+        let (sw1, sw2, sw3) = (1, 2, 3);
+        let start: Vec<_> = [sw1, sw2].iter().map(|&id| t.device_position(id).unwrap()).collect();
+
+        let moves = vec![Op::Move { id: sw1, x: 5.0, y: 5.0 }, Op::Move { id: sw2, x: 50.0, y: 5.0 }];
+        history.record(t.run_op(Op::Group(moves)).unwrap());
+        assert!(history.undo(&mut t));
+        assert_eq!(t.device_position(sw1), Some(start[0]));
+        assert_eq!(t.device_position(sw2), Some(start[1]));
+
+        // Two switches that share a cable, deleted together and restored.
+        let deletes = vec![Op::TakeDevice { id: sw1 }, Op::TakeDevice { id: sw3 }];
+        history.record(t.run_op(Op::Group(deletes)).unwrap());
+        assert_eq!(t.view().devices.len(), 3);
+        assert_eq!(t.links.len(), 1, "only SW2-PC0 is left");
+        assert!(history.undo(&mut t));
+        assert_eq!(t.view().devices.len(), 5);
+        assert_eq!(link_states(&t), original_links);
+        assert!(history.redo(&mut t));
+        assert_eq!(t.view().devices.len(), 3);
+    }
 }
 

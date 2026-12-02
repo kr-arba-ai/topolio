@@ -10,7 +10,11 @@ use serde::{Deserialize, Serialize};
 pub enum ClientMsg {
     AddDevice { kind: DeviceKind, x: f64, y: f64 },
     MoveDevice { id: DeviceId, x: f64, y: f64 },
+    /// A multi-selection dragged together: one undo step.
+    MoveDevices { moves: Vec<DeviceMove> },
     DeleteDevice { id: DeviceId },
+    /// A multi-selection deleted together: one undo step.
+    DeleteDevices { ids: Vec<DeviceId> },
     Connect { a: Endpoint, b: Endpoint, cable: CableChoice },
     DeleteLink { id: LinkId },
     /// Ask for a console's scroll-back when its window opens.
@@ -27,6 +31,13 @@ pub enum ClientMsg {
     Undo,
     Redo,
     Save,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceMove {
+    pub id: DeviceId,
+    pub x: f64,
+    pub y: f64,
 }
 
 #[derive(Serialize)]

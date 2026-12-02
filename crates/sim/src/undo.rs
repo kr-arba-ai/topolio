@@ -23,6 +23,9 @@ pub enum Op {
     Move { id: DeviceId, x: f64, y: f64 },
     PutLink { link: Link },
     TakeLink { id: LinkId },
+    /// Several edits made at once (moving or deleting a multi-selection),
+    /// undone and redone as one step.
+    Group(Vec<Op>),
 }
 
 impl Topology {
@@ -46,6 +49,13 @@ impl Topology {
                 self.put_link(link).then_some(Op::TakeLink { id })
             }
             Op::TakeLink { id } => self.take_link(id).map(|link| Op::PutLink { link }),
+            Op::Group(ops) => {
+                // Reverse in the opposite order: a deleted device's cables are
+                // put back only after every device they plug into exists again.
+                let mut reverse: Vec<Op> = ops.into_iter().filter_map(|op| self.run_op(op)).collect();
+                reverse.reverse();
+                (!reverse.is_empty()).then_some(Op::Group(reverse))
+            }
         }
     }
 }

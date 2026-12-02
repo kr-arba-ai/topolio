@@ -3,7 +3,7 @@ import type { DeviceView, LinkView } from '../api/protocol';
 import { DEVICE_INFO, isDeviceKind } from '../lib/devices';
 import { along, alongOffset, type Point, shiftPair, svgPoint } from '../lib/geometry';
 import { linkOffsets } from '../lib/links';
-import { useEditor } from '../store/editor';
+import { deviceSelection, selectedDevices, useEditor } from '../store/editor';
 import { snap, useSettings } from '../store/settings';
 import { Icon } from './Icon';
 import { InterfaceMenu } from './InterfaceMenu';
@@ -29,12 +29,23 @@ interface Pan {
 const clampZoom = (k: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k));
 export const DEVICE_DRAG_TYPE = 'application/x-netsim-device';
 
+/** Devices being dragged: one, or the whole multi-selection. */
 interface Drag {
-  id: number;
+  ids: number[];
+  /** The device under the mouse; it snaps to the grid and the rest follow. */
+  grabbed: number;
   start: Point;
   offset: Point;
-  pos: Point;
+  /** Where each dragged device was when the drag started. */
+  origin: Map<number, Point>;
+  delta: Point;
   moved: boolean;
+}
+
+/** The Ctrl+drag selection box, in canvas coordinates. */
+interface Marquee {
+  from: Point;
+  to: Point;
 }
 
 interface MenuState {
@@ -52,7 +63,7 @@ export function Canvas() {
   const topology = useEditor((s) => s.topology);
   const tool = useEditor((s) => s.tool);
   const selection = useEditor((s) => s.selection);
-  const { edit, moveDevice, setTool, select, openConsole } = useEditor.getState();
+  const { edit, moveDevices, setTool, select, openConsole } = useEditor.getState();
   const nodeSize = useSettings((s) => s.nodeSize);
   const showPortLabels = useSettings((s) => s.showPortLabels);
   const snapToGrid = useSettings((s) => s.snapToGrid);
@@ -65,14 +76,21 @@ export function Canvas() {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
   const [pan, setPan] = useState<Pan | null>(null);
-  // The click that ends a background drag must not deselect or place.
-  const justPanned = useRef(false);
+  const [marquee, setMarquee] = useState<Marquee | null>(null);
+  // The click that ends a pan, a selection box or a device drag must not
+  // deselect, place a device or collapse the selection. Cleared on the
+  // next mouse down in case no click follows (e.g. released off-canvas).
+  const swallowClick = useRef(false);
+  const selectedIds = selectedDevices(selection);
 
   const devices = topology?.devices ?? [];
   const links = topology?.links ?? [];
   const offsets = linkOffsets(links);
 
-  const position = (d: DeviceView): Point => (drag?.id === d.id ? drag.pos : { x: d.x, y: d.y });
+  const position = (d: DeviceView): Point => {
+    const from = drag?.origin.get(d.id);
+    return from ? { x: from.x + drag!.delta.x, y: from.y + drag!.delta.y } : { x: d.x, y: d.y };
+  };
   const positions = new Map(devices.map((d) => [d.id, position(d)]));
 
   // Keyboard: Esc cancels the tool, Delete removes the selection, G toggles grid snap.
@@ -85,8 +103,10 @@ export function Canvas() {
         setMenu(null);
         s.setTool({ kind: 'select' });
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selection) {
-        if (s.selection.kind === 'device') s.edit({ type: 'delete_device', id: s.selection.id });
-        else s.edit({ type: 'delete_link', id: s.selection.id });
+        const ids = selectedDevices(s.selection);
+        if (s.selection.kind === 'link') s.edit({ type: 'delete_link', id: s.selection.id });
+        else if (ids.length === 1) s.edit({ type: 'delete_device', id: ids[0] });
+        else s.edit({ type: 'delete_devices', ids });
         s.select(null);
       } else if (e.key.toLowerCase() === 'g') {
         const settings = useSettings.getState();
@@ -139,9 +159,17 @@ export function Canvas() {
 
   // ----- background ------------------------------------------------------
 
-  // Dragging the empty background (or with the middle button anywhere) pans.
+  // Dragging the empty background (or with the middle button anywhere) pans;
+  // with Ctrl held it draws a box that selects the devices it touches.
   const onBackgroundMouseDown = (e: React.MouseEvent) => {
+    swallowClick.current = false;
     const onBackground = e.target === svgRef.current || (e.target as Element).classList.contains('grid-bg');
+    if (e.button === 0 && onBackground && tool.kind === 'select' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      const p = toSvg(e);
+      setMarquee({ from: p, to: p });
+      return;
+    }
     if (e.button === 1 || (e.button === 0 && onBackground && tool.kind !== 'place')) {
       e.preventDefault(); // no text selection or middle-button autoscroll while panning
       setPan({ start: { x: e.clientX, y: e.clientY }, from: view, moved: false });
@@ -149,8 +177,8 @@ export function Canvas() {
   };
 
   const onBackgroundClick = (e: React.MouseEvent) => {
-    if (justPanned.current) {
-      justPanned.current = false;
+    if (swallowClick.current) {
+      swallowClick.current = false;
       return;
     }
     setMenu(null);
@@ -164,6 +192,10 @@ export function Canvas() {
   };
 
   const onMouseMove = (e: React.MouseEvent) => {
+    if (marquee) {
+      setMarquee({ ...marquee, to: toSvg(e) });
+      return;
+    }
     if (pan) {
       const dx = e.clientX - pan.start.x;
       const dy = e.clientY - pan.start.y;
@@ -178,16 +210,40 @@ export function Canvas() {
     if (!drag) return;
     const moved = drag.moved || Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) > DRAG_THRESHOLD;
     if (!moved) return;
-    setDrag({ ...drag, moved, pos: snapped({ x: p.x - drag.offset.x, y: p.y - drag.offset.y }) });
+    const grabbedAt = snapped({ x: p.x - drag.offset.x, y: p.y - drag.offset.y });
+    const from = drag.origin.get(drag.grabbed)!;
+    setDrag({ ...drag, moved, delta: { x: grabbedAt.x - from.x, y: grabbedAt.y - from.y } });
   };
 
   const onMouseUp = () => {
+    if (marquee) {
+      finishMarquee(marquee);
+      setMarquee(null);
+    }
     if (pan) {
-      justPanned.current = pan.moved;
+      swallowClick.current = pan.moved;
       setPan(null);
     }
-    if (drag?.moved) moveDevice(drag.id, drag.pos.x, drag.pos.y);
+    if (drag?.moved) {
+      const { delta } = drag;
+      moveDevices([...drag.origin].map(([id, from]) => ({ id, x: from.x + delta.x, y: from.y + delta.y })));
+      // A device dragged on its own ends up selected, a group stays selected.
+      if (drag.ids.length === 1) select({ kind: 'device', id: drag.ids[0] });
+      swallowClick.current = true;
+    }
     setDrag(null);
+  };
+
+  /** Selects every device whose tile the box touches. */
+  const finishMarquee = (m: Marquee) => {
+    const [x1, x2] = [Math.min(m.from.x, m.to.x), Math.max(m.from.x, m.to.x)];
+    const [y1, y2] = [Math.min(m.from.y, m.to.y), Math.max(m.from.y, m.to.y)];
+    // A Ctrl+click without dragging falls through to the click (deselect).
+    if ((x2 - x1) * view.k < DRAG_THRESHOLD && (y2 - y1) * view.k < DRAG_THRESHOLD) return;
+    const half = nodeSize / 2;
+    const inside = devices.filter((d) => d.x + half >= x1 && d.x - half <= x2 && d.y + half >= y1 && d.y - half <= y2);
+    select(deviceSelection(inside.map((d) => d.id)));
+    swallowClick.current = true;
   };
 
   const onDrop = (e: React.DragEvent) => {
@@ -203,12 +259,19 @@ export function Canvas() {
   const onDeviceMouseDown = (e: React.MouseEvent, d: DeviceView) => {
     if (tool.kind !== 'select' || e.button !== 0) return;
     e.preventDefault(); // dragging a device must not select page text
+    if (e.ctrlKey || e.metaKey) return; // Ctrl+click adds or removes it (see onDeviceClick)
+    // Grabbing a device of the multi-selection drags all of them.
+    const ids = selectedIds.includes(d.id) ? selectedIds : [d.id];
+    const origin = new Map<number, Point>();
+    for (const other of devices) if (ids.includes(other.id)) origin.set(other.id, { x: other.x, y: other.y });
     const p = toSvg(e);
     setDrag({
-      id: d.id,
+      ids,
+      grabbed: d.id,
       start: { x: e.clientX, y: e.clientY },
       offset: { x: p.x - d.x, y: p.y - d.y },
-      pos: { x: d.x, y: d.y },
+      origin,
+      delta: { x: 0, y: 0 },
       moved: false,
     });
   };
@@ -224,7 +287,14 @@ export function Canvas() {
         setMenu({ device: d, screen: { x: e.clientX, y: e.clientY } });
         break;
       case 'select':
-        select({ kind: 'device', id: d.id });
+        if (swallowClick.current) {
+          swallowClick.current = false;
+        } else if (e.ctrlKey || e.metaKey) {
+          const ids = selectedIds.includes(d.id) ? selectedIds.filter((id) => id !== d.id) : [...selectedIds, d.id];
+          select(deviceSelection(ids));
+        } else {
+          select({ kind: 'device', id: d.id });
+        }
         break;
     }
   };
@@ -332,11 +402,11 @@ export function Canvas() {
           <g>
             {devices.map((d) => {
               const p = position(d);
-              const selected = selection?.kind === 'device' && selection.id === d.id;
+              const selected = selectedIds.includes(d.id);
               return (
                 <g
                   key={d.id}
-                  className={`node ${selected ? 'selected' : ''} ${drag?.id === d.id && drag.moved ? 'dragging' : ''}`}
+                  className={`node ${selected ? 'selected' : ''} ${drag?.moved && drag.origin.has(d.id) ? 'dragging' : ''}`}
                   transform={`translate(${p.x} ${p.y})`}
                   onMouseDown={(e) => onDeviceMouseDown(e, d)}
                   onClick={(e) => onDeviceClick(e, d)}
@@ -359,6 +429,15 @@ export function Canvas() {
           </g>
 
           <PacketLayer positions={positions} offsets={offsets} />
+          {marquee && (
+            <rect
+              className="marquee"
+              x={Math.min(marquee.from.x, marquee.to.x)}
+              y={Math.min(marquee.from.y, marquee.to.y)}
+              width={Math.abs(marquee.to.x - marquee.from.x)}
+              height={Math.abs(marquee.to.y - marquee.from.y)}
+            />
+          )}
         </g>
       </svg>
 
@@ -452,7 +531,7 @@ function hintFor(tool: ReturnType<typeof useEditor.getState>['tool'], devices: D
     case 'delete':
       return '지울 장치나 케이블을 클릭하세요.';
     case 'select':
-      return '장치를 더블클릭하면 설정 창이 열려요. 빈 곳을 끌면 화면 이동, 휠로 확대/축소. Delete: 지우기, Ctrl+Z: 되돌리기';
+      return '더블클릭: 설정 창 · 빈 곳 끌기: 화면 이동 · Ctrl+끌기: 여러 개 선택 · 휠: 확대/축소 · Delete: 지우기';
   }
 }
 

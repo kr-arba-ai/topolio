@@ -115,7 +115,11 @@ export type ServerMsg =
 export type ClientMsg =
   | { type: 'add_device'; kind: DeviceKind; x: number; y: number }
   | { type: 'move_device'; id: DeviceId; x: number; y: number }
+  /** A multi-selection dragged together: one undo step. */
+  | { type: 'move_devices'; moves: { id: DeviceId; x: number; y: number }[] }
   | { type: 'delete_device'; id: DeviceId }
+  /** A multi-selection deleted together: one undo step. */
+  | { type: 'delete_devices'; ids: DeviceId[] }
   | { type: 'connect'; a: Endpoint; b: Endpoint; cable: CableChoice }
   | { type: 'delete_link'; id: LinkId }
   | { type: 'console_open'; device: DeviceId }

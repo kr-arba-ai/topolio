@@ -91,8 +91,20 @@ impl Session {
                     history.record(reverse);
                 }
             }
+            ClientMsg::MoveDevices { moves } => {
+                let ops = moves.into_iter().map(|m| Op::Move { id: m.id, x: m.x, y: m.y }).collect();
+                if let Some(reverse) = topo.run_op(Op::Group(ops)) {
+                    history.record(reverse);
+                }
+            }
             ClientMsg::DeleteDevice { id } => {
                 if let Some(reverse) = topo.run_op(Op::TakeDevice { id }) {
+                    history.record(reverse);
+                }
+            }
+            ClientMsg::DeleteDevices { ids } => {
+                let ops = ids.into_iter().map(|id| Op::TakeDevice { id }).collect();
+                if let Some(reverse) = topo.run_op(Op::Group(ops)) {
                     history.record(reverse);
                 }
             }

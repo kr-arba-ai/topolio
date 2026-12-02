@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DeviceView } from '../api/protocol';
-import { type ConsoleWindow as WindowState, useEditor } from '../store/editor';
+import { type ConsoleWindow as WindowState, rememberCommand, useEditor } from '../store/editor';
 import { Icon } from './Icon';
 
 /** All open device windows. */
@@ -62,8 +62,9 @@ function Terminal({ device }: { device: number }) {
   const data = useEditor((s) => s.consoles[device]);
   const send = useEditor((s) => s.send);
   const [input, setInput] = useState('');
-  const history = useRef<string[]>([]);
-  const historyPos = useRef(0);
+  // History is saved on the server per device, so it survives reloads and restarts.
+  const history = data?.history ?? [];
+  const historyPos = useRef<number | null>(null);
   const outRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -88,8 +89,8 @@ function Terminal({ device }: { device: number }) {
     switch (e.key) {
       case 'Enter':
         e.preventDefault();
-        if (input.trim()) history.current.push(input);
-        historyPos.current = history.current.length;
+        rememberCommand(device, input.trim());
+        historyPos.current = null;
         submit(input);
         break;
       case '?':
@@ -104,11 +105,11 @@ function Terminal({ device }: { device: number }) {
       case 'ArrowUp':
       case 'ArrowDown': {
         e.preventDefault();
-        const h = history.current;
-        if (h.length === 0) return;
-        const pos = Math.min(h.length, Math.max(0, historyPos.current + (e.key === 'ArrowUp' ? -1 : 1)));
+        if (history.length === 0) return;
+        const current = historyPos.current ?? history.length;
+        const pos = Math.min(history.length, Math.max(0, current + (e.key === 'ArrowUp' ? -1 : 1)));
         historyPos.current = pos;
-        setInput(h[pos] ?? '');
+        setInput(history[pos] ?? '');
         break;
       }
     }

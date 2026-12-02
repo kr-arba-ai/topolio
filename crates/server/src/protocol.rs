@@ -27,7 +27,7 @@ pub enum ServerMsg {
     Snapshot { topology: TopologyView },
     Console { device: DeviceId, text: String },
     ConsoleState { device: DeviceId, prompt: String, busy: bool },
-    ConsoleSnapshot { device: DeviceId, text: String, prompt: String, busy: bool },
+    ConsoleSnapshot { device: DeviceId, text: String, prompt: String, busy: bool, history: Vec<String> },
     Completion { device: DeviceId, line: String },
     Packet(PacketEvent),
     Saved,

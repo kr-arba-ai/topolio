@@ -10,7 +10,7 @@ use crate::cli::CliState;
 use crate::packet::*;
 use crate::LinkId;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::Ipv4Addr;
 
 pub const ROUTER_MODEL: &str = "NR-1000";
@@ -18,6 +18,8 @@ pub const ROUTER_PORT_COUNT: usize = 3;
 pub const PING_COUNT: u16 = 5;
 pub const PING_TIMEOUT_MS: u64 = 2000;
 pub const DEFAULT_HOSTNAME: &str = "Router";
+/// Commands remembered per device (saved with the topology).
+pub const HISTORY_LIMIT: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IfaceAddr {
@@ -190,6 +192,9 @@ pub struct Router {
     /// Saved with `write memory` / `copy running-config startup-config`.
     #[serde(default)]
     pub startup_config: Option<String>,
+    /// Lines typed at the console, oldest first, at most `HISTORY_LIMIT`.
+    #[serde(default)]
+    pub history: VecDeque<String>,
     #[serde(skip)]
     pub rt: RouterRuntime,
 }
@@ -210,6 +215,7 @@ impl Router {
             interfaces,
             static_routes: Vec::new(),
             startup_config: None,
+            history: VecDeque::new(),
             rt: RouterRuntime::default(),
         }
     }

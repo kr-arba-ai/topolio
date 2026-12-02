@@ -184,6 +184,12 @@ impl Router {
         )
     }
 
+    /// Like IOS, lists the most recent commands (the last 10 by default).
+    pub fn show_history(&self) -> String {
+        let skip = self.history.len().saturating_sub(10);
+        self.history.iter().skip(skip).map(|l| format!("  {l}\n")).collect()
+    }
+
     pub fn show_version(&self) -> String {
         format!(
             "NetSim IOS-style Software, {ROUTER_MODEL} (simulated)\n\

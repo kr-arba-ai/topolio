@@ -90,7 +90,7 @@ export type ServerMsg =
   | { type: 'snapshot'; topology: TopologyView }
   | { type: 'console'; device: DeviceId; text: string }
   | { type: 'console_state'; device: DeviceId; prompt: string; busy: boolean }
-  | { type: 'console_snapshot'; device: DeviceId; text: string; prompt: string; busy: boolean }
+  | { type: 'console_snapshot'; device: DeviceId; text: string; prompt: string; busy: boolean; history: string[] }
   | { type: 'completion'; device: DeviceId; line: string }
   | ({ type: 'packet' } & PacketEvent)
   | { type: 'saved' }

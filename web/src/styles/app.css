@@ -212,10 +212,6 @@ button {
   fill: var(--grid);
 }
 
-.grid-dot.snap {
-  fill: #c9d2e3;
-}
-
 .node.dragging {
   opacity: 0.85;
 }

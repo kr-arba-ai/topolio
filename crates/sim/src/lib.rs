@@ -21,5 +21,5 @@ pub type DeviceId = u32;
 pub type LinkId = u32;
 
 pub use events::{Layer, PacketEvent, PacketKind, SimEvent};
-pub use topology::{CableChoice, CableType, DeviceKind, Endpoint, Topology, LINK_DELAY_MS};
+pub use topology::{CableChoice, CableType, ConsoleSnapshot, DeviceKind, Endpoint, Topology, LINK_DELAY_MS};
 pub use view::TopologyView;

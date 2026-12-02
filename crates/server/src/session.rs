@@ -85,8 +85,14 @@ impl Session {
             ClientMsg::DeleteLink { id } => topo.delete_link(id),
             ClientMsg::ConsoleOpen { device } => {
                 changed = false;
-                if let Some((text, prompt, busy)) = topo.console_snapshot(device) {
-                    replies.push(ServerMsg::ConsoleSnapshot { device, text, prompt, busy });
+                if let Some(c) = topo.console_snapshot(device) {
+                    replies.push(ServerMsg::ConsoleSnapshot {
+                        device,
+                        text: c.text,
+                        prompt: c.prompt,
+                        busy: c.busy,
+                        history: c.history,
+                    });
                 }
             }
             ClientMsg::ConsoleInput { device, line } => {

@@ -27,6 +27,7 @@ pub enum Cmd {
     ShowRunningConfig,
     ShowStartupConfig,
     ShowVersion,
+    ShowHistory,
     CopyRunStart,
     WriteMemory,
     ClearArp,
@@ -119,6 +120,7 @@ static EXEC_COMMON: &[Spec] = &[
     ),
     spec(Cmd::ShowIpRoute, &[SHOW, SHOW_IP, Kw("route", "IP routing table")]),
     spec(Cmd::ShowVersion, &[SHOW, Kw("version", "System hardware and software status")]),
+    spec(Cmd::ShowHistory, &[SHOW, Kw("history", "Display the session command history")]),
 ];
 
 /// Privileged EXEC only.

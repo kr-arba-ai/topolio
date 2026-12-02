@@ -80,6 +80,15 @@ impl Link {
     }
 }
 
+pub struct ConsoleSnapshot {
+    /// Scroll-back since the server started (not saved).
+    pub text: String,
+    pub prompt: String,
+    pub busy: bool,
+    /// Saved command history, oldest first.
+    pub history: Vec<String>,
+}
+
 enum Task {
     Deliver { link: LinkId, to: Endpoint, frame: Frame },
     Timer { device: DeviceId, timer: Timer },
@@ -277,10 +286,15 @@ impl Topology {
         self.devices.get(&device)?.router.console_complete(line)
     }
 
-    /// (scroll-back, prompt, busy) for a console window being opened.
-    pub fn console_snapshot(&self, device: DeviceId) -> Option<(String, String, bool)> {
+    /// Everything a console window needs when it opens.
+    pub fn console_snapshot(&self, device: DeviceId) -> Option<ConsoleSnapshot> {
         let r = &self.devices.get(&device)?.router;
-        Some((r.rt.cli.log.clone(), r.prompt(), r.is_busy()))
+        Some(ConsoleSnapshot {
+            text: r.rt.cli.log.clone(),
+            prompt: r.prompt(),
+            busy: r.is_busy(),
+            history: r.history.iter().cloned().collect(),
+        })
     }
 
     fn console_write(&mut self, device: DeviceId, text: String) {
@@ -484,7 +498,7 @@ mod tests {
     }
 
     fn log(t: &Topology, dev: DeviceId) -> String {
-        t.console_snapshot(dev).unwrap().0
+        t.console_snapshot(dev).unwrap().text
     }
 
     fn two_routers(cable: CableChoice) -> (Topology, DeviceId, DeviceId) {
@@ -564,6 +578,25 @@ mod tests {
         let out = log(&t, r);
         assert!(out.contains("% Invalid input detected at '^' marker."));
         assert!(out.contains("Bad mask 0xFF00FF00 for address 10.0.0.1"));
-        assert_eq!(t.console_snapshot(r).unwrap().1, "R1(config-if)#");
+        assert_eq!(t.console_snapshot(r).unwrap().prompt, "R1(config-if)#");
+    }
+
+    #[test]
+    fn history_is_saved_and_capped() {
+        let mut t = Topology::new("test");
+        let r = t.add_router(0.0, 0.0);
+        type_lines(&mut t, r, &["enable", "enable", "show ?", "conf t"]);
+        // Repeats and `?` help are not recorded.
+        assert_eq!(t.console_snapshot(r).unwrap().history, ["enable", "conf t"]);
+
+        for i in 0..150 {
+            t.console_input(r, &format!("hostname R{i}"));
+        }
+        let json = serde_json::to_string(&t).unwrap();
+        let mut loaded: Topology = serde_json::from_str(&json).unwrap();
+        loaded.after_load();
+        let history = loaded.console_snapshot(r).unwrap().history;
+        assert_eq!(history.len(), crate::router::HISTORY_LIMIT);
+        assert_eq!(history.last().map(String::as_str), Some("hostname R149"));
     }
 }

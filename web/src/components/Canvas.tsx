@@ -39,6 +39,7 @@ export function Canvas() {
   const showPortLabels = useSettings((s) => s.showPortLabels);
   const snapToGrid = useSettings((s) => s.snapToGrid);
   const gridSize = useSettings((s) => s.gridSize);
+  const showGrid = useSettings((s) => s.showGrid);
   const updateSettings = useSettings((s) => s.update);
 
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -187,12 +188,16 @@ export function Canvas() {
           setTool({ kind: 'select' });
         }}
       >
-        <defs>
-          <pattern id="grid" width={gridSize} height={gridSize} patternUnits="userSpaceOnUse">
-            <circle cx="0" cy="0" r={snapToGrid ? 1.5 : 1} className={`grid-dot ${snapToGrid ? 'snap' : ''}`} />
-          </pattern>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#grid)" />
+        {showGrid && (
+          <>
+            <defs>
+              <pattern id="grid" width={gridSize} height={gridSize} patternUnits="userSpaceOnUse">
+                <circle cx="0" cy="0" r={1.25} className="grid-dot" />
+              </pattern>
+            </defs>
+            <rect width="100%" height="100%" fill="url(#grid)" />
+          </>
+        )}
 
         <g>
           {links.map((l) => {
@@ -265,7 +270,8 @@ export function Canvas() {
         <ToolButton icon="arrow_selector_tool" label="선택 (Esc)" active={tool.kind === 'select'} onClick={() => setTool({ kind: 'select' })} />
         <ToolButton icon="delete" label="삭제" active={tool.kind === 'delete'} onClick={() => setTool({ kind: 'delete' })} />
         <div className="tool-sep" />
-        <ToolButton icon="grid_4x4" label="격자에 맞추기 (G)" active={snapToGrid} toggle onClick={() => updateSettings({ snapToGrid: !snapToGrid })} />
+        <ToolButton icon="grid_4x4" label="배경 격자 표시" active={showGrid} toggle onClick={() => updateSettings({ showGrid: !showGrid })} />
+        <ToolButton icon="straighten" label="격자에 맞춰 이동 (G)" active={snapToGrid} toggle onClick={() => updateSettings({ snapToGrid: !snapToGrid })} />
         <ToolButton icon="label" label="포트 이름 표시" active={showPortLabels} toggle onClick={() => updateSettings({ showPortLabels: !showPortLabels })} />
       </div>
 

@@ -25,6 +25,8 @@ export interface ConsoleData {
   text: string;
   prompt: string;
   busy: boolean;
+  /** Commands typed on this device, oldest first. Saved on the server. */
+  history: string[];
   /** Text to put back in the input after `?` or Tab; `nonce` makes repeats re-trigger. */
   refill?: { line: string; nonce: number };
 }
@@ -152,7 +154,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
         updateConsole(msg.device, (c) => ({ ...c, prompt: msg.prompt, busy: msg.busy }));
         break;
       case 'console_snapshot':
-        updateConsole(msg.device, (c) => ({ ...c, text: msg.text, prompt: msg.prompt, busy: msg.busy }));
+        updateConsole(msg.device, (c) => ({ ...c, text: msg.text, prompt: msg.prompt, busy: msg.busy, history: msg.history }));
         break;
       case 'completion':
         updateConsole(msg.device, (c) => ({ ...c, refill: { line: msg.line, nonce: ++refillNonce } }));
@@ -244,9 +246,19 @@ export const useEditor = create<EditorState>()((set, get) => ({
 
 function updateConsole(device: DeviceId, fn: (c: ConsoleData) => ConsoleData) {
   const consoles = useEditor.getState().consoles;
-  const current = consoles[device] ?? { text: '', prompt: '', busy: false };
+  const current = consoles[device] ?? { text: '', prompt: '', busy: false, history: [] };
   useEditor.setState({ consoles: { ...consoles, [device]: fn(current) } });
 }
+
+/** Mirrors the server's rule: skip immediate repeats, keep the last 100. */
+export function rememberCommand(device: DeviceId, line: string) {
+  updateConsole(device, (c) => {
+    if (!line || c.history.at(-1) === line) return c;
+    return { ...c, history: [...c.history, line].slice(-HISTORY_LIMIT) };
+  });
+}
+
+const HISTORY_LIMIT = 100;
 
 function trimText(text: string): string {
   return text.length > CONSOLE_TEXT_LIMIT ? text.slice(text.length - CONSOLE_TEXT_LIMIT) : text;

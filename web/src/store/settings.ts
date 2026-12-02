@@ -8,6 +8,8 @@ export interface Settings {
   /** Device tile size in px. */
   nodeSize: number;
   snapToGrid: boolean;
+  /** Draw the background grid dots. */
+  showGrid: boolean;
   gridSize: number;
   showPortLabels: boolean;
   animate: boolean;
@@ -19,13 +21,15 @@ export const GRID_SIZES = [16, 24, 32, 48];
 
 const DEFAULTS: Settings = {
   nodeSize: 64,
-  snapToGrid: false,
+  snapToGrid: true,
+  showGrid: false,
   gridSize: 24,
   showPortLabels: true,
   animate: true,
 };
 
-const STORAGE_KEY = 'netsim.settings';
+// v2: grid snap became on by default, so earlier saved values are not reused.
+const STORAGE_KEY = 'netsim.settings.v2';
 
 function load(): Settings {
   try {
@@ -43,9 +47,9 @@ interface SettingsState extends Settings {
 
 export const useSettings = create<SettingsState>()((set, get) => {
   const persist = () => {
-    const { nodeSize, snapToGrid, gridSize, showPortLabels, animate } = get();
+    const { nodeSize, snapToGrid, showGrid, gridSize, showPortLabels, animate } = get();
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ nodeSize, snapToGrid, gridSize, showPortLabels, animate }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ nodeSize, snapToGrid, showGrid, gridSize, showPortLabels, animate }));
     } catch {
       /* preferences are best effort */
     }

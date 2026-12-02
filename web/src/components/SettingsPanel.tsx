@@ -66,8 +66,15 @@ function SettingsPanel() {
       </div>
 
       <ToggleRow
+        id="show-grid"
+        label="배경 격자 표시"
+        checked={s.showGrid}
+        onChange={(v) => s.update({ showGrid: v })}
+      />
+
+      <ToggleRow
         id="snap"
-        label="격자에 맞추기"
+        label="격자에 맞춰 이동"
         hint="장치를 놓거나 옮길 때 격자점에 붙여요. 단축키 G"
         checked={s.snapToGrid}
         onChange={(v) => s.update({ snapToGrid: v })}

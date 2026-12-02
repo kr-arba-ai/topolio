@@ -3,7 +3,7 @@
 use super::parser::{self, Arg, Cmd, ParseError, Parsed, Token};
 use super::CliMode;
 use crate::addr;
-use crate::router::{Action, IfaceAddr, Router, RouteTarget, StaticRoute, DEFAULT_HOSTNAME};
+use crate::router::{Action, IfaceAddr, Router, RouteTarget, StaticRoute, DEFAULT_HOSTNAME, HISTORY_LIMIT};
 use std::net::Ipv4Addr;
 
 const CONFIG_DONE: &str = "%SYS-5-CONFIG_I: Configured from console by console\n";
@@ -41,10 +41,22 @@ impl Router {
         }
 
         if !line.trim().is_empty() {
+            self.remember(line.trim());
             self.execute(line, prompt.len(), now, &mut actions);
         }
         actions.push(Action::ConsoleStateChanged);
         ConsoleOutcome { actions, refill: None }
+    }
+
+    /// Adds a command to the history, skipping immediate repeats.
+    fn remember(&mut self, line: &str) {
+        if self.history.back().map(String::as_str) == Some(line) {
+            return;
+        }
+        self.history.push_back(line.to_string());
+        while self.history.len() > HISTORY_LIMIT {
+            self.history.pop_front();
+        }
     }
 
     /// Tab completion; `None` when nothing unique matches.
@@ -155,6 +167,7 @@ impl Router {
                 },
             ),
             Cmd::ShowVersion => say(actions, self.show_version()),
+            Cmd::ShowHistory => say(actions, self.show_history()),
             Cmd::CopyRunStart => {
                 say(actions, "Destination filename [startup-config]? \n".into());
                 self.write_memory(actions);

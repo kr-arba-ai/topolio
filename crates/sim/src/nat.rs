@@ -59,6 +59,29 @@ impl AclEntry {
     }
 }
 
+/// Saves the access lists as `[{"number": 1, "entries": [...]}]`.
+pub mod acl_list {
+    use super::AclEntry;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+
+    #[derive(Serialize, Deserialize)]
+    struct AccessList {
+        number: u16,
+        entries: Vec<AclEntry>,
+    }
+
+    pub fn serialize<S: Serializer>(acls: &BTreeMap<u16, Vec<AclEntry>>, s: S) -> Result<S::Ok, S::Error> {
+        let list: Vec<AccessList> = acls.iter().map(|(n, e)| AccessList { number: *n, entries: e.clone() }).collect();
+        list.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u16, Vec<AclEntry>>, D::Error> {
+        let list = Vec::<AccessList>::deserialize(d)?;
+        Ok(list.into_iter().map(|a| (a.number, a.entries)).collect())
+    }
+}
+
 /// First matching line wins; no match is the implicit `deny any`.
 pub fn acl_permits(entries: &[AclEntry], ip: Ipv4Addr) -> bool {
     entries.iter().find(|e| e.matches(ip)).is_some_and(|e| e.permit)

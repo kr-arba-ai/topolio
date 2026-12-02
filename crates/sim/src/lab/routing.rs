@@ -520,6 +520,31 @@ mod tests {
     }
 
     #[test]
+    fn every_routing_lab_survives_save_and_load() {
+        for build in [rip_lab, ospf_lab, ospf_multiarea_lab, nat_pat_lab, nat_pool_lab] {
+            let mut t = build();
+            run_for(&mut t, 3000);
+            let json = serde_json::to_string(&t).unwrap();
+            let loaded: Topology = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{}: {e}", t.name));
+            assert_eq!(loaded.view().devices.len(), t.view().devices.len());
+        }
+    }
+
+    #[test]
+    fn nat_config_is_kept_after_reload() {
+        let mut t = nat_pat_lab();
+        run_for(&mut t, 3000);
+        let mut t: Topology = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        t.after_load();
+        run_for(&mut t, 3000);
+        let pc1 = id(&t, "PC1");
+        assert!(reachable(&mut t, pc1, "198.51.100.10"));
+        let r1 = id(&t, "R1");
+        let acl = console(&mut t, r1, "show access-lists", 100);
+        assert!(acl.contains("permit 192.168.1.0 0.0.0.255"), "{acl}");
+    }
+
+    #[test]
     fn rip_lab_learns_routes_pings_and_withdraws_on_failure() {
         let mut t = rip_lab();
         run_for(&mut t, 5000);

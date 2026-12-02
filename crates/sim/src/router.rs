@@ -158,7 +158,8 @@ pub struct Router {
     #[serde(default, skip_serializing_if = "crate::nat::NatConfig::is_empty")]
     pub nat: crate::nat::NatConfig,
     /// Standard numbered access lists (`access-list 1 permit ...`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// Saved as a list: numeric map keys don't survive `#[serde(flatten)]`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "crate::nat::acl_list")]
     pub acls: BTreeMap<u16, Vec<crate::nat::AclEntry>>,
     #[serde(skip)]
     pub rt: RouterRuntime,

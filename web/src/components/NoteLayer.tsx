@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { NoteId, NoteView } from '../api/protocol';
 import type { Point } from '../lib/geometry';
 import { useEditor } from '../store/editor';
@@ -16,7 +16,8 @@ interface NoteDrag {
 
 /**
  * Text notes on the canvas, drawn under the cables. Drag to move, drag
- * the corner to resize, double-click to edit. Every change is one undo step.
+ * the corner to resize, double-click to edit; Esc or a click elsewhere
+ * ends editing and keeps the text. Every change is one undo step.
  */
 export function NoteLayer({ notes, toWorld }: { notes: NoteView[]; toWorld: (e: { clientX: number; clientY: number }) => Point }) {
   const tool = useEditor((s) => s.tool);
@@ -24,6 +25,7 @@ export function NoteLayer({ notes, toWorld }: { notes: NoteView[]; toWorld: (e: 
   const { edit, select } = useEditor.getState();
   const [drag, setDrag] = useState<(NoteDrag & { frame: NoteView }) | null>(null);
   const [editing, setEditing] = useState<{ id: NoteId; draft: string } | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // A note just placed opens for typing once the server has created it.
   const placedAfter = useEditor((s) => s.editNoteAfter);
@@ -80,19 +82,37 @@ export function NoteLayer({ notes, toWorld }: { notes: NoteView[]; toWorld: (e: 
     setDrag({ id: note.id, mode, start: toWorld(e), from: note, frame: note });
   };
 
-  const finishEditing = (save: boolean) => {
-    if (!editing) return;
-    const note = notes.find((n) => n.id === editing.id);
-    if (save && note && note.text !== editing.draft) edit({ type: 'note_text', id: editing.id, text: editing.draft });
+  // Leaving edit mode always keeps what was typed. The latest draft is read
+  // through a ref so blur, Esc and an outside click can't save it twice.
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const finishEditing = () => {
+    const current = editingRef.current;
+    if (!current) return;
+    editingRef.current = null;
+    const note = notes.find((n) => n.id === current.id);
+    if (note && note.text !== current.draft) edit({ type: 'note_text', id: current.id, text: current.draft });
     setEditing(null);
   };
+
+  // A click anywhere outside the text box ends editing. The canvas cancels
+  // its own mousedown (for panning), so blur alone would not fire there.
+  const isEditing = editing !== null;
+  useEffect(() => {
+    if (!isEditing) return;
+    const onDown = (e: MouseEvent) => {
+      if (textareaRef.current && !textareaRef.current.contains(e.target as Node)) finishEditing();
+    };
+    window.addEventListener('mousedown', onDown, true);
+    return () => window.removeEventListener('mousedown', onDown, true);
+  });
 
   return (
     <g className="notes">
       {notes.map((stored) => {
         const n = drag?.id === stored.id ? drag.frame : stored;
         const selected = selection?.kind === 'note' && selection.id === n.id;
-        const isEditing = editing?.id === n.id;
+        const editingThis = editing?.id === n.id;
         return (
           <g key={n.id} className={`note ${selected ? 'selected' : ''}`}>
             <foreignObject x={n.x} y={n.y} width={n.w} height={n.h}>
@@ -108,17 +128,21 @@ export function NoteLayer({ notes, toWorld }: { notes: NoteView[]; toWorld: (e: 
                   if (tool.kind === 'select') setEditing({ id: n.id, draft: n.text });
                 }}
               >
-                {isEditing ? (
+                {editingThis ? (
                   <textarea
+                    ref={textareaRef}
                     autoFocus
                     value={editing.draft}
                     maxLength={4000}
                     onChange={(e) => setEditing({ id: n.id, draft: e.target.value })}
-                    onBlur={() => finishEditing(true)}
+                    onBlur={finishEditing}
                     onMouseDown={(e) => e.stopPropagation()}
                     onKeyDown={(e) => {
-                      if (e.key === 'Escape') finishEditing(false);
-                      else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) finishEditing(true);
+                      if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
+                        e.preventDefault();
+                        e.stopPropagation(); // Esc must not also clear the canvas selection
+                        finishEditing();
+                      }
                     }}
                     placeholder="메모를 입력하세요"
                   />
@@ -127,7 +151,7 @@ export function NoteLayer({ notes, toWorld }: { notes: NoteView[]; toWorld: (e: 
                 ) : (
                   <div className="note-text note-empty">더블클릭해서 글 쓰기</div>
                 )}
-                {selected && !isEditing && tool.kind === 'select' && (
+                {selected && !editingThis && tool.kind === 'select' && (
                   // Inside the HTML box: an SVG handle on top of a foreignObject
                   // does not reliably get the mouse.
                   <div className="note-resize" title="끌어서 크기 조절" onMouseDown={(e) => startDrag(e, n, 'resize')} />

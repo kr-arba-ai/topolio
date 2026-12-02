@@ -497,12 +497,36 @@ button {
 /* ----- event panel ------------------------------------------------------ */
 
 .events {
-  width: 440px;
+  position: relative;
+  width: 440px; /* overridden by the saved width */
+  max-width: 70vw;
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--line);
   min-height: 0;
   flex-shrink: 0;
+}
+
+/* Drag strip on the panel's left edge for changing its width. */
+.events-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 5;
+}
+
+.events-resizer:hover,
+body.resizing-columns .events-resizer {
+  background: var(--accent);
+  opacity: 0.35;
+}
+
+body.resizing-columns {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .events-head {

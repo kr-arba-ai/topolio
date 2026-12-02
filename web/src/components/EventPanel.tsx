@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatTime, kindColor } from '../lib/packets';
 import { KNOWN_PACKET_KINDS, useEditor } from '../store/editor';
-import { useSettings } from '../store/settings';
+import { EVENTS_MAX_WIDTH, EVENTS_MIN_WIDTH, useSettings } from '../store/settings';
 import { Icon } from './Icon';
 
 /** Height of one row of the list in px (fixed in app.css). */
@@ -17,6 +17,8 @@ export function EventPanel() {
   const events = useEditor((s) => s.events);
   const hiddenKinds = useEditor((s) => s.hiddenKinds);
   const capture = useSettings((s) => s.capture);
+  const width = useSettings((s) => s.eventsWidth);
+  const startResize = useWidthDrag();
   const selectedId = useEditor((s) => s.selectedEventId);
   const topology = useEditor((s) => s.topology);
   const { toggleKind, showAllKinds, clearEvents, selectEvent, setCapture } = useEditor.getState();
@@ -51,7 +53,8 @@ export function EventPanel() {
   const last = Math.min(visible.length, Math.ceil((scroll.top + scroll.height) / ROW_HEIGHT) + OVERSCAN);
 
   return (
-    <aside className="events">
+    <aside className="events" style={{ width }}>
+      <div className="events-resizer" title="끌어서 폭 조절" onMouseDown={startResize} />
       <div className="events-head">
         <h2>
           <Icon name="swap_horiz" />
@@ -164,4 +167,35 @@ export function EventPanel() {
       )}
     </aside>
   );
+}
+
+/**
+ * Dragging the panel's left edge sets its width. The panel sits at the
+ * right of the window, so the width is the distance from the mouse to the
+ * window's right edge. It is saved with the other display settings.
+ */
+function useWidthDrag(): (e: React.MouseEvent) => void {
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    if (!dragging) return;
+    const onMove = (e: MouseEvent) => {
+      const width = Math.round(window.innerWidth - e.clientX);
+      const clamped = Math.min(EVENTS_MAX_WIDTH, Math.max(EVENTS_MIN_WIDTH, width));
+      useSettings.getState().update({ eventsWidth: clamped });
+    };
+    const onUp = () => setDragging(false);
+    document.body.classList.add('resizing-columns');
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      document.body.classList.remove('resizing-columns');
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [dragging]);
+  return (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault(); // no text selection while dragging
+    setDragging(true);
+  };
 }

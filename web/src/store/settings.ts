@@ -16,6 +16,8 @@ export interface Settings {
   animate: boolean;
   /** Show each device's resize handle (bottom-right corner). */
   showResizeHandles: boolean;
+  /** Width of the packet event panel in px, set by dragging its left edge. */
+  eventsWidth: number;
 }
 
 export const GRID_SIZES = [16, 24, 32, 48];
@@ -28,7 +30,12 @@ const DEFAULTS: Settings = {
   capture: false,
   animate: true,
   showResizeHandles: false,
+  eventsWidth: 440,
 };
+
+/** Limits for the event panel width. */
+export const EVENTS_MIN_WIDTH = 280;
+export const EVENTS_MAX_WIDTH = 900;
 
 // v2: grid snap became on by default, so earlier saved values are not reused.
 const STORAGE_KEY = 'netsim.settings.v2';
@@ -49,8 +56,8 @@ interface SettingsState extends Settings {
 
 export const useSettings = create<SettingsState>()((set, get) => {
   const persist = () => {
-    const { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, showResizeHandles } = get();
-    const saved: Settings = { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, showResizeHandles };
+    const { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, showResizeHandles, eventsWidth } = get();
+    const saved: Settings = { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, showResizeHandles, eventsWidth };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
     } catch {

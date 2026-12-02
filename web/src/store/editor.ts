@@ -26,8 +26,8 @@ export type Tool =
 
 export type Selection =
   | { kind: 'device'; id: DeviceId }
-  /** Two or more devices, picked with a Ctrl+drag box or Ctrl+click. */
-  | { kind: 'devices'; ids: DeviceId[] }
+  /** Several devices and/or text notes, picked with a Ctrl+drag box or Ctrl+click. */
+  | { kind: 'devices'; ids: DeviceId[]; notes: NoteId[] }
   | { kind: 'link'; id: LinkId }
   | { kind: 'note'; id: NoteId }
   | null;
@@ -39,12 +39,22 @@ export function selectedDevices(selection: Selection): DeviceId[] {
   return [];
 }
 
-/** The selection for a list of devices: none, one, or several. */
-export function deviceSelection(ids: DeviceId[]): Selection {
-  if (ids.length === 0) return null;
-  if (ids.length === 1) return { kind: 'device', id: ids[0] };
-  return { kind: 'devices', ids };
+/** The text notes in a selection. */
+export function selectedNotes(selection: Selection): NoteId[] {
+  if (selection?.kind === 'note') return [selection.id];
+  if (selection?.kind === 'devices') return selection.notes;
+  return [];
 }
+
+/** The selection for devices and notes: none, a single one, or a group. */
+export function groupSelection(ids: DeviceId[], notes: NoteId[] = []): Selection {
+  if (ids.length + notes.length === 0) return null;
+  if (ids.length === 1 && notes.length === 0) return { kind: 'device', id: ids[0] };
+  if (ids.length === 0 && notes.length === 1) return { kind: 'note', id: notes[0] };
+  return { kind: 'devices', ids, notes };
+}
+
+export type ItemMove = { id: number; x: number; y: number };
 
 export interface ConsoleData {
   text: string;
@@ -127,8 +137,10 @@ interface EditorState {
   edit: (msg: ClientMsg) => void;
   /** Moves a device locally right away, then tells the server. */
   resizeDevice: (id: DeviceId, size: number) => void;
-  /** Moves one or more devices; several at once are one undo step. */
-  moveDevices: (moves: { id: DeviceId; x: number; y: number }[]) => void;
+  /** Moves devices and text notes; several at once are one undo step. */
+  moveDevices: (moves: ItemMove[], noteMoves?: ItemMove[]) => void;
+  /** Deletes devices and text notes; several at once are one undo step. */
+  deleteItems: (ids: DeviceId[], notes: NoteId[]) => void;
   setTool: (tool: Tool) => void;
   select: (s: Selection) => void;
   toggleKind: (kind: string) => void;
@@ -185,18 +197,17 @@ export const useEditor = create<EditorState>()((set, get) => ({
         const ids = new Set(msg.topology.devices.map((d) => d.id));
         const linkIds = new Set(msg.topology.links.map((l) => l.id));
         const { selection, windows } = get();
-        // Drop devices or cables that no longer exist from the selection.
+        // Drop devices, notes or cables that no longer exist from the selection.
         const noteIds = new Set(msg.topology.notes.map((n) => n.id));
         const kept =
           selection?.kind === 'link'
             ? linkIds.has(selection.id)
               ? selection
               : null
-            : selection?.kind === 'note'
-              ? noteIds.has(selection.id)
-                ? selection
-                : null
-              : deviceSelection(selectedDevices(selection).filter((id) => ids.has(id)));
+            : groupSelection(
+                selectedDevices(selection).filter((id) => ids.has(id)),
+                selectedNotes(selection).filter((id) => noteIds.has(id)),
+              );
         set({
           topology: msg.topology,
           canUndo: msg.can_undo,
@@ -250,8 +261,8 @@ export const useEditor = create<EditorState>()((set, get) => ({
     set({ saveState: 'unsaved' });
   },
 
-  moveDevices: (moves) => {
-    if (moves.length === 0) return;
+  moveDevices: (moves, noteMoves = []) => {
+    if (moves.length + noteMoves.length === 0) return;
     // Update our copy first so the nodes don't jump back to their old spots
     // while the server's snapshot is on its way.
     const topology = get().topology;
@@ -261,10 +272,21 @@ export const useEditor = create<EditorState>()((set, get) => ({
         const m = to.get(d.id);
         return m ? { ...d, x: m.x, y: m.y } : d;
       });
-      set({ topology: { ...topology, devices } });
+      const noteTo = new Map(noteMoves.map((m) => [m.id, m]));
+      const notes = topology.notes.map((n) => {
+        const m = noteTo.get(n.id);
+        return m ? { ...n, x: m.x, y: m.y } : n;
+      });
+      set({ topology: { ...topology, devices, notes } });
     }
-    if (moves.length === 1) get().edit({ type: 'move_device', ...moves[0] });
-    else get().edit({ type: 'move_devices', moves });
+    if (moves.length === 1 && noteMoves.length === 0) get().edit({ type: 'move_device', ...moves[0] });
+    else get().edit({ type: 'move_devices', moves, notes: noteMoves });
+  },
+
+  deleteItems: (ids, notes) => {
+    if (ids.length === 1 && notes.length === 0) get().edit({ type: 'delete_device', id: ids[0] });
+    else if (ids.length === 0 && notes.length === 1) get().edit({ type: 'delete_note', id: notes[0] });
+    else if (ids.length + notes.length > 0) get().edit({ type: 'delete_devices', ids, notes });
   },
 
   resizeDevice: (id, size) => {

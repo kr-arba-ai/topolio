@@ -10,13 +10,23 @@ use serde::{Deserialize, Serialize};
 pub enum ClientMsg {
     AddDevice { kind: DeviceKind, x: f64, y: f64 },
     MoveDevice { id: DeviceId, x: f64, y: f64 },
-    /// A multi-selection dragged together: one undo step.
-    MoveDevices { moves: Vec<DeviceMove> },
+    /// A multi-selection dragged together: one undo step. Text notes in
+    /// the selection move with it (their top-left corner).
+    MoveDevices {
+        moves: Vec<DeviceMove>,
+        #[serde(default)]
+        notes: Vec<NoteMove>,
+    },
     /// A node's tile size, from its resize handle.
     ResizeDevice { id: DeviceId, size: f64 },
     DeleteDevice { id: DeviceId },
-    /// A multi-selection deleted together: one undo step.
-    DeleteDevices { ids: Vec<DeviceId> },
+    /// A multi-selection deleted together: one undo step. Text notes in
+    /// the selection go with it.
+    DeleteDevices {
+        ids: Vec<DeviceId>,
+        #[serde(default)]
+        notes: Vec<NoteId>,
+    },
     Connect { a: Endpoint, b: Endpoint, cable: CableChoice },
     DeleteLink { id: LinkId },
     /// Ask for a console's scroll-back when its window opens.
@@ -33,6 +43,8 @@ pub enum ClientMsg {
     AddNote { x: f64, y: f64, w: f64, h: f64, text: String },
     NoteText { id: NoteId, text: String },
     NoteFrame { id: NoteId, x: f64, y: f64, w: f64, h: f64 },
+    /// One of the note colours (`netsim_sim::note::NOTE_COLORS`).
+    NoteColor { id: NoteId, color: String },
     DeleteNote { id: NoteId },
     /// Packet capture on or off for this tab. Off (the default until the
     /// tab says otherwise) means no packet events are sent to it.
@@ -46,6 +58,13 @@ pub enum ClientMsg {
 #[derive(Debug, Deserialize)]
 pub struct DeviceMove {
     pub id: DeviceId,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NoteMove {
+    pub id: NoteId,
     pub x: f64,
     pub y: f64,
 }

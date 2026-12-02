@@ -77,6 +77,8 @@ export interface NoteView {
   w: number;
   h: number;
   text: string;
+  /** One of NOTE_COLORS (lib/notes.ts). */
+  color: string;
 }
 
 export interface TopologyView {
@@ -130,18 +132,19 @@ export type ServerMsg =
 export type ClientMsg =
   | { type: 'add_device'; kind: DeviceKind; x: number; y: number }
   | { type: 'move_device'; id: DeviceId; x: number; y: number }
-  /** A multi-selection dragged together: one undo step. */
-  | { type: 'move_devices'; moves: { id: DeviceId; x: number; y: number }[] }
+  /** A multi-selection (devices and text notes) dragged together: one undo step. */
+  | { type: 'move_devices'; moves: { id: DeviceId; x: number; y: number }[]; notes?: { id: NoteId; x: number; y: number }[] }
   | { type: 'resize_device'; id: DeviceId; size: number }
   | { type: 'delete_device'; id: DeviceId }
   | { type: 'add_note'; x: number; y: number; w: number; h: number; text: string }
   | { type: 'note_text'; id: NoteId; text: string }
   | { type: 'note_frame'; id: NoteId; x: number; y: number; w: number; h: number }
+  | { type: 'note_color'; id: NoteId; color: string }
   | { type: 'delete_note'; id: NoteId }
   /** Packet capture on or off for this tab; off means no packet events. */
   | { type: 'capture'; on: boolean }
-  /** A multi-selection deleted together: one undo step. */
-  | { type: 'delete_devices'; ids: DeviceId[] }
+  /** A multi-selection (devices and text notes) deleted together: one undo step. */
+  | { type: 'delete_devices'; ids: DeviceId[]; notes?: NoteId[] }
   | { type: 'connect'; a: Endpoint; b: Endpoint; cable: CableChoice }
   | { type: 'delete_link'; id: LinkId }
   | { type: 'console_open'; device: DeviceId }

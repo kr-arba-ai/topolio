@@ -1264,5 +1264,36 @@ mod tests {
         assert!(history.redo(&mut t));
         assert_eq!(t.view().devices.len(), 3);
     }
-}
 
+    #[test]
+    fn notes_join_a_group_move_and_change_colour_with_undo() {
+        use crate::note::NoteFrame;
+        use crate::undo::{Op, UndoHistory};
+        let mut t = crate::lab::rstp_lab();
+        let mut history = UndoHistory::default();
+        let note = t.add_note(10.0, 20.0, 200.0, 80.0, "memo");
+        let start = t.device_position(1).unwrap();
+        let ops = vec![
+            Op::Move { id: 1, x: 500.0, y: 500.0 },
+            Op::NoteFrame { id: note, frame: NoteFrame { x: 300.0, y: 300.0, w: 200.0, h: 80.0 } },
+        ];
+        history.record(t.run_op(Op::Group(ops)).unwrap());
+        assert!(history.undo(&mut t));
+        assert_eq!(t.device_position(1), Some(start));
+        assert_eq!((t.note(note).unwrap().x, t.note(note).unwrap().y), (10.0, 20.0));
+
+        assert_eq!(t.note(note).unwrap().color, "yellow");
+        history.record(t.run_op(Op::NoteColor { id: note, color: "blue".into() }).unwrap());
+        assert_eq!(t.note(note).unwrap().color, "blue");
+        t.run_op(Op::NoteColor { id: note, color: "nonsense".into() });
+        assert_eq!(t.note(note).unwrap().color, "yellow", "unknown colours fall back");
+        t.run_op(Op::NoteColor { id: note, color: "blue".into() });
+        assert!(history.undo(&mut t));
+        assert_eq!(t.note(note).unwrap().color, "yellow");
+
+        // Notes saved before colours existed load as yellow.
+        let json = serde_json::json!({"id": 9, "x": 0.0, "y": 0.0, "w": 100.0, "h": 50.0, "text": ""});
+        let old: crate::note::Note = serde_json::from_value(json).unwrap();
+        assert_eq!(old.color, "yellow");
+    }
+}

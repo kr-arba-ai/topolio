@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { DeviceView, LinkView } from '../api/protocol';
+import type { DeviceView, LinkView, NoteView } from '../api/protocol';
 import { DEVICE_INFO, isDeviceKind } from '../lib/devices';
 import { along, alongOffset, type Point, shiftPair, svgPoint } from '../lib/geometry';
 import { linkOffsets } from '../lib/links';
-import { deviceSelection, selectedDevices, useEditor } from '../store/editor';
+import { groupSelection, selectedDevices, selectedNotes, useEditor } from '../store/editor';
 import { snap, useSettings } from '../store/settings';
 import { Icon } from './Icon';
 import { InterfaceMenu } from './InterfaceMenu';
@@ -33,15 +33,20 @@ interface Pan {
 const clampZoom = (k: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k));
 export const DEVICE_DRAG_TYPE = 'application/x-netsim-device';
 
-/** Devices being dragged: one, or the whole multi-selection. */
-interface Drag {
+/** Devices (and text notes) being dragged: one, or the whole multi-selection. */
+export interface Drag {
   ids: number[];
-  /** The device under the mouse; it snaps to the grid and the rest follow. */
-  grabbed: number;
+  /**
+   * Where the item under the mouse started (a device's centre or a note's
+   * top-left corner); it snaps to the grid and the rest follow.
+   */
+  anchor: Point;
   start: Point;
   offset: Point;
   /** Where each dragged device was when the drag started. */
   origin: Map<number, Point>;
+  /** Where each dragged text note (top-left corner) was. */
+  noteOrigin: Map<number, Point>;
   delta: Point;
   moved: boolean;
 }
@@ -105,6 +110,7 @@ export function Canvas() {
   // next mouse down in case no click follows (e.g. released off-canvas).
   const swallowClick = useRef(false);
   const selectedIds = selectedDevices(selection);
+  const selectedNoteIds = selectedNotes(selection);
 
   const devices = topology?.devices ?? [];
   const links = topology?.links ?? [];
@@ -130,11 +136,8 @@ export function Canvas() {
         setMenu(null);
         s.setTool({ kind: 'select' });
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selection) {
-        const ids = selectedDevices(s.selection);
         if (s.selection.kind === 'link') s.edit({ type: 'delete_link', id: s.selection.id });
-        else if (s.selection.kind === 'note') s.edit({ type: 'delete_note', id: s.selection.id });
-        else if (ids.length === 1) s.edit({ type: 'delete_device', id: ids[0] });
-        else s.edit({ type: 'delete_devices', ids });
+        else s.deleteItems(selectedDevices(s.selection), selectedNotes(s.selection));
         s.select(null);
       } else if (e.key.toLowerCase() === 'g') {
         const settings = useSettings.getState();
@@ -252,8 +255,7 @@ export function Canvas() {
     const moved = drag.moved || Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) > DRAG_THRESHOLD;
     if (!moved) return;
     const grabbedAt = snapped({ x: p.x - drag.offset.x, y: p.y - drag.offset.y });
-    const from = drag.origin.get(drag.grabbed)!;
-    setDrag({ ...drag, moved, delta: { x: grabbedAt.x - from.x, y: grabbedAt.y - from.y } });
+    setDrag({ ...drag, moved, delta: { x: grabbedAt.x - drag.anchor.x, y: grabbedAt.y - drag.anchor.y } });
   };
 
   const onMouseUp = () => {
@@ -272,15 +274,16 @@ export function Canvas() {
     }
     if (drag?.moved) {
       const { delta } = drag;
-      moveDevices([...drag.origin].map(([id, from]) => ({ id, x: from.x + delta.x, y: from.y + delta.y })));
+      const shift = ([id, from]: [number, Point]) => ({ id, x: from.x + delta.x, y: from.y + delta.y });
+      moveDevices([...drag.origin].map(shift), [...drag.noteOrigin].map(shift));
       // A device dragged on its own ends up selected, a group stays selected.
-      if (drag.ids.length === 1) select({ kind: 'device', id: drag.ids[0] });
+      if (drag.ids.length === 1 && drag.noteOrigin.size === 0) select({ kind: 'device', id: drag.ids[0] });
       swallowClick.current = true;
     }
     setDrag(null);
   };
 
-  /** Selects every device whose tile the box touches. */
+  /** Selects every device and text note the box touches. */
   const finishMarquee = (m: Marquee) => {
     const [x1, x2] = [Math.min(m.from.x, m.to.x), Math.max(m.from.x, m.to.x)];
     const [y1, y2] = [Math.min(m.from.y, m.to.y), Math.max(m.from.y, m.to.y)];
@@ -290,8 +293,8 @@ export function Canvas() {
       const half = d.size / 2;
       return d.x + half >= x1 && d.x - half <= x2 && d.y + half >= y1 && d.y - half <= y2;
     };
-    const inside = devices.filter(touches);
-    select(deviceSelection(inside.map((d) => d.id)));
+    const touchesNote = (n: NoteView) => n.x + n.w >= x1 && n.x <= x2 && n.y + n.h >= y1 && n.y <= y2;
+    select(groupSelection(devices.filter(touches).map((d) => d.id), notes.filter(touchesNote).map((n) => n.id)));
     swallowClick.current = true;
   };
 
@@ -309,20 +312,34 @@ export function Canvas() {
     if (tool.kind !== 'select' || e.button !== 0) return;
     e.preventDefault(); // dragging a device must not select page text
     if (e.ctrlKey || e.metaKey) return; // Ctrl+click adds or removes it (see onDeviceClick)
-    // Grabbing a device of the multi-selection drags all of them.
-    const ids = selectedIds.includes(d.id) ? selectedIds : [d.id];
+    // Grabbing a device of the multi-selection drags all of it.
+    const inGroup = selectedIds.includes(d.id);
+    startGroupDrag(e, { x: d.x, y: d.y }, inGroup ? selectedIds : [d.id], inGroup ? selectedNoteIds : []);
+  };
+
+  /** Starts dragging devices and notes together; `anchor` is the grabbed item's position. */
+  const startGroupDrag = (e: React.MouseEvent, anchor: Point, ids: number[], noteIds: number[]) => {
     const origin = new Map<number, Point>();
     for (const other of devices) if (ids.includes(other.id)) origin.set(other.id, { x: other.x, y: other.y });
+    const noteOrigin = new Map<number, Point>();
+    for (const n of notes) if (noteIds.includes(n.id)) noteOrigin.set(n.id, { x: n.x, y: n.y });
     const p = toSvg(e);
     setDrag({
       ids,
-      grabbed: d.id,
+      anchor,
       start: { x: e.clientX, y: e.clientY },
-      offset: { x: p.x - d.x, y: p.y - d.y },
+      offset: { x: p.x - anchor.x, y: p.y - anchor.y },
       origin,
+      noteOrigin,
       delta: { x: 0, y: 0 },
       moved: false,
     });
+  };
+
+  /** A note of a multi-selection was grabbed: drag the whole group. */
+  const onGroupNoteMouseDown = (e: React.MouseEvent, n: NoteView) => {
+    swallowClick.current = false;
+    startGroupDrag(e, { x: n.x, y: n.y }, selectedIds, selectedNoteIds);
   };
 
   const onResizeMouseDown = (e: React.MouseEvent, d: DeviceView) => {
@@ -348,7 +365,7 @@ export function Canvas() {
           swallowClick.current = false;
         } else if (e.ctrlKey || e.metaKey) {
           const ids = selectedIds.includes(d.id) ? selectedIds.filter((id) => id !== d.id) : [...selectedIds, d.id];
-          select(deviceSelection(ids));
+          select(groupSelection(ids, selectedNoteIds));
         } else {
           select({ kind: 'device', id: d.id });
         }
@@ -418,7 +435,12 @@ export function Canvas() {
 
         {/* Everything below pans and zooms together. */}
         <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
-          <NoteLayer notes={notes} toWorld={toSvg} />
+          <NoteLayer
+            notes={notes}
+            toWorld={toSvg}
+            groupDrag={drag?.moved ? drag : null}
+            onGroupMouseDown={onGroupNoteMouseDown}
+          />
           <g>
             {links.map((l) => {
               const pa = positions.get(l.a.device);

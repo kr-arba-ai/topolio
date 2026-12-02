@@ -1248,3 +1248,75 @@ body.resizing-columns {
 .note-resize:hover {
   background: var(--accent);
 }
+
+/* ----- note colours and the colour palette ----- */
+
+.note-box.note-color-yellow { background: #fff9dc; border-color: #ecd98a; }
+.note-box.note-color-orange { background: #ffeedd; border-color: #f2bf8c; }
+.note-box.note-color-pink { background: #ffe8ef; border-color: #f0aec3; }
+.note-box.note-color-purple { background: #f1eaff; border-color: #c9b5f2; }
+.note-box.note-color-blue { background: #e6f0ff; border-color: #a9c6f2; }
+.note-box.note-color-green { background: #e5f7e9; border-color: #a6dbb2; }
+.note-box.note-color-gray { background: #f0f2f5; border-color: #c9ced6; }
+.note-box.note-color-white { background: #ffffff; border-color: #d6dae1; }
+
+.note-color-btn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.9);
+  color: #475467;
+  cursor: pointer;
+}
+
+.note-color-btn:hover,
+.note-color-btn.open {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.note-palette {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.12);
+}
+
+.note-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #c9ced6;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.note-swatch:hover {
+  transform: scale(1.15);
+}
+
+.note-swatch.current {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+}
+
+.note-swatch.note-color-yellow { background: #fde68a; }
+.note-swatch.note-color-orange { background: #fdba74; }
+.note-swatch.note-color-pink { background: #f9a8c4; }
+.note-swatch.note-color-purple { background: #c4b5fd; }
+.note-swatch.note-color-blue { background: #93c5fd; }
+.note-swatch.note-color-green { background: #86efac; }
+.note-swatch.note-color-gray { background: #cbd5e1; }
+.note-swatch.note-color-white { background: #ffffff; }

@@ -111,8 +111,14 @@ impl Session {
                     history.record(reverse);
                 }
             }
-            ClientMsg::MoveDevices { moves } => {
-                let ops = moves.into_iter().map(|m| Op::Move { id: m.id, x: m.x, y: m.y }).collect();
+            ClientMsg::MoveDevices { moves, notes } => {
+                let mut ops: Vec<Op> = moves.into_iter().map(|m| Op::Move { id: m.id, x: m.x, y: m.y }).collect();
+                // A note keeps its size; only its corner moves.
+                for m in notes {
+                    if let Some(n) = topo.note(m.id) {
+                        ops.push(Op::NoteFrame { id: m.id, frame: NoteFrame { x: m.x, y: m.y, w: n.w, h: n.h } });
+                    }
+                }
                 if let Some(reverse) = topo.run_op(Op::Group(ops)) {
                     history.record(reverse);
                 }
@@ -127,8 +133,9 @@ impl Session {
                     history.record(reverse);
                 }
             }
-            ClientMsg::DeleteDevices { ids } => {
-                let ops = ids.into_iter().map(|id| Op::TakeDevice { id }).collect();
+            ClientMsg::DeleteDevices { ids, notes } => {
+                let mut ops: Vec<Op> = ids.into_iter().map(|id| Op::TakeDevice { id }).collect();
+                ops.extend(notes.into_iter().map(|id| Op::TakeNote { id }));
                 if let Some(reverse) = topo.run_op(Op::Group(ops)) {
                     history.record(reverse);
                 }
@@ -156,6 +163,11 @@ impl Session {
             }
             ClientMsg::NoteFrame { id, x, y, w, h } => {
                 if let Some(reverse) = topo.run_op(Op::NoteFrame { id, frame: NoteFrame { x, y, w, h } }) {
+                    history.record(reverse);
+                }
+            }
+            ClientMsg::NoteColor { id, color } => {
+                if let Some(reverse) = topo.run_op(Op::NoteColor { id, color }) {
                     history.record(reverse);
                 }
             }

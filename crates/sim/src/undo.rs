@@ -27,6 +27,7 @@ pub enum Op {
     TakeNote { id: NoteId },
     NoteText { id: NoteId, text: String },
     NoteFrame { id: NoteId, frame: NoteFrame },
+    NoteColor { id: NoteId, color: String },
     PutLink { link: Link },
     TakeLink { id: LinkId },
     /// Several edits made at once (moving or deleting a multi-selection),
@@ -54,6 +55,7 @@ impl Topology {
             Op::TakeNote { id } => self.take_note(id).map(|note| Op::PutNote { note }),
             Op::NoteText { id, text } => self.set_note_text(id, &text).map(|old| Op::NoteText { id, text: old }),
             Op::NoteFrame { id, frame } => self.set_note_frame(id, frame).map(|old| Op::NoteFrame { id, frame: old }),
+            Op::NoteColor { id, color } => self.set_note_color(id, &color).map(|old| Op::NoteColor { id, color: old }),
             Op::Resize { id, size } => self.resize_device(id, size).map(|old| Op::Resize { id, size: old }),
             Op::PutLink { link } => {
                 let id = link.id;

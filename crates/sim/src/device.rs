@@ -44,6 +44,9 @@ pub enum Action {
     ConsoleStateChanged,
     /// The web browser finished loading a page (or gave up).
     Browser(crate::pc::BrowserPage),
+    /// A frame was dropped on purpose (access list, port security). It
+    /// shows up in the packet list as a `DROP` event on `iface`'s cable.
+    Dropped { iface: usize, frame: Frame, reason: String },
 }
 
 /// A wake-up a device asked for. `generation` lets stale timeouts be ignored.

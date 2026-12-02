@@ -9,16 +9,16 @@ use crate::DeviceId;
 
 const MASK: &str = "255.255.255.0";
 
-fn ep(device: DeviceId, iface: usize) -> Endpoint {
+pub(super) fn ep(device: DeviceId, iface: usize) -> Endpoint {
     Endpoint { device, iface }
 }
 
-fn cable(t: &mut Topology, a: Endpoint, b: Endpoint) {
+pub(super) fn cable(t: &mut Topology, a: Endpoint, b: Endpoint) {
     t.connect(a, b, CableChoice::Auto).expect("lab cable");
 }
 
 /// A router whose canvas label is its hostname, configured with `config`.
-fn add_router(t: &mut Topology, name: &str, x: f64, y: f64, config: &[&str]) -> DeviceId {
+pub(super) fn add_router(t: &mut Topology, name: &str, x: f64, y: f64, config: &[&str]) -> DeviceId {
     let r = t.add_device(DeviceKind::Router, x, y);
     t.rename_device(r, name);
     let hostname = format!("hostname {name}");
@@ -30,7 +30,7 @@ fn add_router(t: &mut Topology, name: &str, x: f64, y: f64, config: &[&str]) -> 
 }
 
 /// A server with only HTTP on, serving one page.
-fn add_web_server(t: &mut Topology, name: &str, x: f64, y: f64, ip: &str, gateway: &str, title: &str, to: Endpoint) -> DeviceId {
+pub(super) fn add_web_server(t: &mut Topology, name: &str, x: f64, y: f64, ip: &str, gateway: &str, title: &str, to: Endpoint) -> DeviceId {
     let s = t.add_device(DeviceKind::Server, x, y);
     t.rename_device(s, name);
     t.set_host_ip(s, ip.parse().ok(), MASK.parse().ok(), gateway.parse().ok(), None).expect("server address");
@@ -48,7 +48,7 @@ fn add_web_server(t: &mut Topology, name: &str, x: f64, y: f64, ip: &str, gatewa
     s
 }
 
-fn note(t: &mut Topology, y: f64, lines: &[&str]) {
+pub(super) fn note(t: &mut Topology, y: f64, lines: &[&str]) {
     let h = 40.0 + 20.0 * lines.len() as f64;
     t.add_note(48.0, y, 912.0, h, &lines.join("\n"));
 }

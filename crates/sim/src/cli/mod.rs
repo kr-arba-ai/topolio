@@ -12,6 +12,7 @@
 
 mod commands;
 pub mod parser;
+mod portsec;
 mod router;
 mod show;
 mod switch;
@@ -45,6 +46,9 @@ pub enum CliMode {
     RouterOspf,
     /// `router rip`.
     RouterRip,
+    /// `ip access-list standard|extended NAME`: index into the router's
+    /// named lists, and whether the list is extended.
+    AclConfig(usize, bool),
 }
 
 /// Which command set a device understands.
@@ -132,6 +136,7 @@ pub trait IosDevice {
                 | CliMode::InterfaceRange
                 | CliMode::RouterOspf
                 | CliMode::RouterRip
+                | CliMode::AclConfig(..)
         )
     }
 }

@@ -12,6 +12,7 @@ const KIND_COLORS: Record<string, string> = {
   NTP: '#0d9488',
   OSPF: '#16a34a',
   RIP: '#ca8a04',
+  DROP: '#dc2626',
 };
 
 export function kindColor(kind: string): string {

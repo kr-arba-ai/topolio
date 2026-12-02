@@ -2,7 +2,7 @@
 
 use crate::addr::MacAddr;
 use crate::device::{Action, DeviceKind, Node, Timer};
-use crate::events::{PacketEvent, SimEvent};
+use crate::events::{Layer, PacketEvent, SimEvent};
 use crate::interface::{IfaceAddr, Interface};
 use crate::packet::Frame;
 use crate::pc::{Pc, PC_MODEL, SERVER_MODEL};
@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BinaryHeap};
 /// Time a frame takes to cross a cable. Deliberately slow so packet
 /// movement is visible; ping round-trip times are reported in this scale.
 pub const LINK_DELAY_MS: u64 = 300;
+/// How long a dropped packet's marker stays on the canvas.
+pub const DROP_DISPLAY_MS: u64 = 900;
 const CONSOLE_LOG_LIMIT: usize = 64 * 1024;
 
 /// A device on the canvas.
@@ -605,8 +607,33 @@ impl Topology {
                 }
                 Action::ConsoleStateChanged => self.emit_console_state(device),
                 Action::Browser(page) => self.rt.events.push(SimEvent::Browser { device, page }),
+                Action::Dropped { iface, frame, reason } => self.report_drop(Endpoint { device, iface }, frame, reason),
             }
         }
+    }
+
+    /// Shows a dropped frame in the packet list. It "flies" nowhere: the
+    /// event starts and ends at the device that dropped it.
+    fn report_drop(&mut self, at: Endpoint, frame: Frame, reason: String) {
+        let Some(ifc) = self.iface(at) else { return };
+        let Some(link) = ifc.link else { return };
+        let iface = ifc.name.clone();
+        let mut layers = vec![Layer::new("Dropped").field("Reason", &reason).field("Device", &iface)];
+        layers.extend(frame.layers());
+        self.rt.next_packet_id += 1;
+        self.rt.events.push(SimEvent::Packet(PacketEvent {
+            id: self.rt.next_packet_id,
+            time_ms: self.rt.now_ms,
+            kind: crate::PacketKind::Drop,
+            link,
+            from_device: at.device,
+            from_iface: iface.clone(),
+            to_device: at.device,
+            to_iface: iface,
+            duration_ms: DROP_DISPLAY_MS,
+            summary: format!("{reason} | {}", frame.summary()),
+            layers,
+        }));
     }
 
     fn transmit(&mut self, from: Endpoint, frame: Frame) {

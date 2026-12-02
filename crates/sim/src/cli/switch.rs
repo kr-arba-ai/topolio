@@ -54,6 +54,7 @@ impl IosDevice for Switch {
             Cmd::ShowInterfacesTrunk => say(actions, self.show_interfaces_trunk()),
             Cmd::ShowEtherchannelSummary => say(actions, self.show_etherchannel_summary()),
             Cmd::ShowLacpNeighbor => say(actions, self.show_lacp_neighbor(now)),
+            _ if self.run_port_security(cmd, args, actions) => {}
 
             Cmd::Vlan => {
                 let id = num_arg(args, 0) as u16;
@@ -178,6 +179,10 @@ impl IosDevice for Switch {
             Cmd::ShowIpInterfaceBrief => say(actions, self.show_ip_interface_brief()),
             Cmd::IpAddress
             | Cmd::NoIpAddress
+            | Cmd::IpAccessGroupIn
+            | Cmd::IpAccessGroupOut
+            | Cmd::NoIpAccessGroupIn
+            | Cmd::NoIpAccessGroupOut
             | Cmd::StandbyIp
             | Cmd::StandbyPriority
             | Cmd::StandbyPreempt
@@ -197,7 +202,9 @@ impl IosDevice for Switch {
             }
             // `router ospf` / `router rip` sub-commands run in the engine's
             // matching mode.
-            _ if matches!(mode, CliMode::RouterOspf | CliMode::RouterRip) => self.delegate(cmd, args, mode, now, actions),
+            _ if matches!(mode, CliMode::RouterOspf | CliMode::RouterRip | CliMode::AclConfig(..)) => {
+                self.delegate(cmd, args, mode, now, actions)
+            }
             // Routing table, ARP, ping, static routes, DHCP pools, HSRP status.
             _ => self.delegate(cmd, args, CliMode::GlobalConfig, now, actions),
         }
@@ -219,6 +226,7 @@ impl IosDevice for Switch {
         if let Some(c) = sp.channel {
             let _ = writeln!(out, " channel-group {} mode {}", c.group, c.mode.keyword());
         }
+        sp.security.config_lines(out);
     }
 
     fn config_extra_interfaces(&self, out: &mut String) {
@@ -251,6 +259,7 @@ impl IosDevice for Switch {
                 }
                 None => out.push_str(" no ip address\n"),
             }
+            engine.acl_iface_config_lines(&svi.name, out);
             engine.ospf_iface_config_lines(&svi.name, out);
             engine.hsrp_config_lines(&svi.name, out);
             if !svi.admin_up {
@@ -303,6 +312,8 @@ impl IosDevice for Switch {
 
     fn port_config_changed(&mut self, port: usize) {
         self.forget_port(port);
+        // `shutdown` + `no shutdown` brings an err-disabled port back.
+        self.clear_err_disabled_if_shut(port);
     }
 }
 
@@ -315,7 +326,7 @@ impl Switch {
         engine.shell.mode = engine_mode;
         let mut out = Vec::new();
         <Router as IosDevice>::run_own(engine, cmd, args, now, &mut out);
-        if let m @ (CliMode::DhcpConfig(_) | CliMode::RouterOspf | CliMode::RouterRip) = engine.shell.mode {
+        if let m @ (CliMode::DhcpConfig(_) | CliMode::RouterOspf | CliMode::RouterRip | CliMode::AclConfig(..)) = engine.shell.mode {
             self.shell.mode = m;
         }
         engine.shell.mode = CliMode::PrivExec;

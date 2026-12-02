@@ -52,6 +52,10 @@ pub struct Interface {
     /// Subinterfaces: VLAN set with `encapsulation dot1Q`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dot1q: Option<u16>,
+    /// Port security shut the port down (`violation shutdown`). Cleared by
+    /// `shutdown` followed by `no shutdown`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub err_disabled: bool,
     /// Physically up: cable present, right cable type, both ends enabled.
     /// Derived by the topology, never saved.
     #[serde(skip)]
@@ -74,6 +78,7 @@ impl Interface {
             link: None,
             parent: None,
             dot1q: None,
+            err_disabled: false,
             oper_up: false,
             blocking: false,
             reported: LinkReport::AdminDown,

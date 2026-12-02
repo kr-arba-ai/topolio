@@ -19,7 +19,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let data_dir = args.next().unwrap_or_else(|| "data".into());
     let owner = args.next().unwrap_or_else(|| "user1".into());
-    let labs: [(&str, fn() -> Topology); 14] = [
+    let labs: [(&str, fn() -> Topology); 17] = [
         ("wlab-l2-lacp", lab::lacp_l2_lab),
         ("wlab-l3-svi", lab::l3_svi_lab),
         ("wlab-l3-hsrp", lab::l3_hsrp_lab),
@@ -34,6 +34,9 @@ fn main() {
         ("wlab-rt-ospf-multi", lab::ospf_multiarea_lab),
         ("wlab-rt-nat-pat", lab::nat_pat_lab),
         ("wlab-rt-nat-pool", lab::nat_pool_lab),
+        ("wlab-sec-acl-numbered", lab::acl_numbered_lab),
+        ("wlab-sec-acl-named", lab::acl_named_lab),
+        ("wlab-sec-port-security", lab::port_security_lab),
     ];
     // `ONLY=wlab-rt` installs just the labs whose id starts with it.
     let only = std::env::var("ONLY").unwrap_or_default();

@@ -13,6 +13,8 @@ pub fn interfaces(ports: &[Interface], only: Option<usize>) -> String {
         }
         let state = if !ifc.admin_up {
             "administratively down, line protocol is down (disabled)"
+        } else if ifc.err_disabled {
+            "down, line protocol is down (err-disabled)"
         } else if ifc.oper_up {
             "up, line protocol is up (connected)"
         } else {

@@ -653,10 +653,14 @@ function NameEditor({ initial, y, onDone }: { initial: string; y: number; onDone
   );
 }
 
-type PortState = 'up' | 'down' | 'blocking';
+type PortState = 'up' | 'down' | 'blocking' | 'errdisabled';
 
-/** Green when forwarding, amber when spanning tree blocks it, red when down. */
+/**
+ * Green when forwarding, amber when spanning tree blocks it, red when down,
+ * dark red with a ring when port security shut it down (err-disabled).
+ */
 function portState(end: LinkView['a']): PortState {
+  if (end.err_disabled) return 'errdisabled';
   if (!end.up) return 'down';
   return end.blocking ? 'blocking' : 'up';
 }
@@ -678,6 +682,9 @@ function PortEnd(props: { at: Point; toward: Point; state: PortState; label: str
     <>
       <circle className={`port-dot ${props.state}`} cx={dot.x} cy={dot.y} r={5}>
         {props.state === 'blocking' && <title>스패닝 트리가 루프를 막으려고 차단한 포트</title>}
+        {props.state === 'errdisabled' && (
+          <title>err-disabled: 포트 보안 위반으로 꺼진 포트 (shutdown → no shutdown 으로 복구)</title>
+        )}
       </circle>
       {props.label && (
         <text className="port-label" x={text.x} y={text.y}>

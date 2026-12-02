@@ -9,6 +9,7 @@
 //! * `advance_to(now_ms)` to let scheduled packets and timers fire,
 //! * `drain_events()` / `take_dirty()` to find out what to tell clients.
 
+pub mod acl;
 pub mod addr;
 pub mod cli;
 pub mod device;
@@ -23,6 +24,7 @@ pub mod ntp;
 pub mod ospf;
 pub mod packet;
 pub mod pc;
+pub mod portsec;
 pub mod rip;
 pub mod router;
 pub mod services;

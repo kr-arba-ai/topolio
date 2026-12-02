@@ -64,9 +64,24 @@ export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, P
         const [a, b] = shiftPair(pa, pb, offsets.get(link.id) ?? 0);
         const [from, to] = event.from_device === link.a.device ? [a, b] : [b, a];
         const t = Math.min(1, Math.max(0, (now - startedAt) / event.duration_ms));
+        // A dropped packet (access list, port security) does not travel: a
+        // red cross appears at the device that threw it away.
+        if (event.kind === 'DROP') {
+          const at = event.from_device === link.a.device ? a : b;
+          return <DropMarker key={event.id} at={lerp(at, event.from_device === link.a.device ? b : a, 0.22)} fade={t} />;
+        }
         const p = lerp(from, to, t);
         return <Envelope key={event.id} at={p} color={kindColor(event.kind)} />;
       })}
+    </g>
+  );
+}
+
+function DropMarker({ at, fade }: { at: Point; fade: number }) {
+  return (
+    <g transform={`translate(${at.x} ${at.y})`} opacity={1 - fade * 0.6}>
+      <circle r={11} fill="#dc2626" stroke="#fff" strokeWidth={1.5} />
+      <path d="M-5 -5 L5 5 M5 -5 L-5 5" stroke="#fff" strokeWidth={2.4} strokeLinecap="round" />
     </g>
   );
 }

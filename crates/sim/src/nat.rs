@@ -16,6 +16,7 @@
 //! outside is translated first and then routed. The router answers ARP
 //! for its global addresses on the outside interface.
 
+use crate::acl::acl_permits;
 use crate::device::Action;
 use crate::packet::*;
 use crate::router::Router;
@@ -30,62 +31,6 @@ const TCP_TIMEOUT_MS: u64 = 86_400_000;
 const SIMPLE_TIMEOUT_MS: u64 = 86_400_000;
 /// First port PAT hands out when a host's own port is taken.
 const PAT_PORT_BASE: u16 = 1024;
-
-// ----- access lists --------------------------------------------------------
-
-/// One line of a standard access list (`access-list 1 permit 192.168.1.0 0.0.0.255`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AclEntry {
-    pub permit: bool,
-    pub network: Ipv4Addr,
-    /// 255.255.255.255 = any, 0.0.0.0 = host.
-    pub wildcard: Ipv4Addr,
-}
-
-impl AclEntry {
-    pub fn matches(&self, ip: Ipv4Addr) -> bool {
-        let care = !u32::from(self.wildcard);
-        u32::from(ip) & care == u32::from(self.network) & care
-    }
-
-    /// `permit 192.168.1.0 0.0.0.255`, `permit any`, `permit host 10.0.0.1`.
-    pub fn text(&self) -> String {
-        let action = if self.permit { "permit" } else { "deny" };
-        match u32::from(self.wildcard) {
-            u32::MAX => format!("{action} any"),
-            0 => format!("{action} host {}", self.network),
-            _ => format!("{action} {} {}", self.network, self.wildcard),
-        }
-    }
-}
-
-/// Saves the access lists as `[{"number": 1, "entries": [...]}]`.
-pub mod acl_list {
-    use super::AclEntry;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::collections::BTreeMap;
-
-    #[derive(Serialize, Deserialize)]
-    struct AccessList {
-        number: u16,
-        entries: Vec<AclEntry>,
-    }
-
-    pub fn serialize<S: Serializer>(acls: &BTreeMap<u16, Vec<AclEntry>>, s: S) -> Result<S::Ok, S::Error> {
-        let list: Vec<AccessList> = acls.iter().map(|(n, e)| AccessList { number: *n, entries: e.clone() }).collect();
-        list.serialize(s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u16, Vec<AclEntry>>, D::Error> {
-        let list = Vec::<AccessList>::deserialize(d)?;
-        Ok(list.into_iter().map(|a| (a.number, a.entries)).collect())
-    }
-}
-
-/// First matching line wins; no match is the implicit `deny any`.
-pub fn acl_permits(entries: &[AclEntry], ip: Ipv4Addr) -> bool {
-    entries.iter().find(|e| e.matches(ip)).is_some_and(|e| e.permit)
-}
 
 // ----- configuration -------------------------------------------------------
 
@@ -424,17 +369,6 @@ impl Router {
         out
     }
 
-    pub fn show_access_lists(&self) -> String {
-        let mut out = String::new();
-        for (n, entries) in &self.acls {
-            let _ = writeln!(out, "Standard IP access list {n}");
-            for (i, e) in entries.iter().enumerate() {
-                let _ = writeln!(out, "    {} {}", (i + 1) * 10, e.text());
-            }
-        }
-        out
-    }
-
     pub(crate) fn nat_iface_config_lines(&self, iface: &str, out: &mut String) {
         if self.nat.inside.iter().any(|n| n == iface) {
             out.push_str(" ip nat inside\n");
@@ -457,18 +391,6 @@ impl Router {
         }
         for (l, g) in &self.nat.statics {
             let _ = writeln!(out, "ip nat inside source static {l} {g}");
-        }
-    }
-
-    pub(crate) fn acl_config_lines(&self, out: &mut String) {
-        if self.acls.is_empty() {
-            return;
-        }
-        out.push_str("!\n");
-        for (n, entries) in &self.acls {
-            for e in entries {
-                let _ = writeln!(out, "access-list {n} {}", e.text());
-            }
         }
     }
 }

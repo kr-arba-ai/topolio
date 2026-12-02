@@ -29,6 +29,10 @@ export interface InterfaceView {
   vlan: number | null;
   /** Switch ports: "access 10" or "trunk". */
   switchport: string | null;
+  /** Port security shut the port down (err-disabled). */
+  err_disabled: boolean;
+  /** Switch ports with port security: a one-line summary. */
+  port_security: string | null;
 }
 
 export interface SviView {
@@ -117,6 +121,8 @@ export interface LinkEndView {
   short_name: string;
   up: boolean;
   blocking: boolean;
+  /** Shut down by port security (err-disabled). */
+  err_disabled: boolean;
 }
 
 export interface LinkView {

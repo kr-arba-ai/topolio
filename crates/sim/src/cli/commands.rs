@@ -20,6 +20,8 @@ pub fn prompt<D: IosDevice>(dev: &D) -> String {
         CliMode::VlanConfig(_) => format!("{h}(config-vlan)#"),
         CliMode::DhcpConfig(_) => format!("{h}(dhcp-config)#"),
         CliMode::RouterOspf | CliMode::RouterRip => format!("{h}(config-router)#"),
+        CliMode::AclConfig(_, true) => format!("{h}(config-ext-nacl)#"),
+        CliMode::AclConfig(_, false) => format!("{h}(config-std-nacl)#"),
     }
 }
 
@@ -145,7 +147,8 @@ fn run<D: IosDevice>(dev: &mut D, parsed: Parsed, caret_base: usize, now: u64, a
             | CliMode::PortChannelConfig(_)
             | CliMode::InterfaceRange
             | CliMode::RouterOspf
-            | CliMode::RouterRip => dev.shell_mut().mode = CliMode::GlobalConfig,
+            | CliMode::RouterRip
+            | CliMode::AclConfig(..) => dev.shell_mut().mode = CliMode::GlobalConfig,
         },
         Cmd::Logout => logout(dev, actions),
         Cmd::End => {
@@ -309,7 +312,7 @@ pub(super) fn word_arg(args: &[Arg], n: usize) -> String {
     }
 }
 
-fn line_arg(args: &[Arg], n: usize) -> String {
+pub(super) fn line_arg(args: &[Arg], n: usize) -> String {
     match args.get(n) {
         Some(Arg::Line(l)) => l.clone(),
         _ => String::new(),

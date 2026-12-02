@@ -75,6 +75,10 @@ pub struct InterfaceView {
     pub vlan: Option<u16>,
     /// Switch ports: "access 10" or "trunk".
     pub switchport: Option<String>,
+    /// Port security shut the port down (err-disabled).
+    pub err_disabled: bool,
+    /// Switch ports with port security: "3개 중 1개 학습 · violation shutdown".
+    pub port_security: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -95,6 +99,8 @@ pub struct LinkEndView {
     pub up: bool,
     /// Blocked by spanning tree: drawn amber, like Packet Tracer.
     pub blocking: bool,
+    /// Shut down by port security: drawn red.
+    pub err_disabled: bool,
 }
 
 impl Topology {
@@ -156,6 +162,16 @@ impl Topology {
                             Node::Switch(s) => Some(switchport_label(&s.switchports[index])),
                             _ => None,
                         },
+                        err_disabled: i.err_disabled,
+                        port_security: match &d.node {
+                            Node::Switch(s) if s.switchports[index].security.enabled => Some(format!(
+                                "포트 보안 · MAC {}/{} · violation {}",
+                                s.secure_addresses(index).len(),
+                                s.switchports[index].security.maximum,
+                                s.switchports[index].security.violation.keyword()
+                            )),
+                            _ => None,
+                        },
                     })
                     .collect(),
             })
@@ -174,6 +190,7 @@ impl Topology {
                         short_name: ifc.map(|i| i.short_name()).unwrap_or_default(),
                         up: ifc.is_some_and(|i| i.oper_up),
                         blocking: ifc.is_some_and(|i| i.blocking),
+                        err_disabled: ifc.is_some_and(|i| i.err_disabled),
                     }
                 };
                 let (a, b) = (end(l.a), end(l.b));

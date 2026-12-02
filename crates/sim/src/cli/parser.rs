@@ -152,6 +152,39 @@ pub enum Cmd {
     AccessListPermit,
     AccessListDeny,
     NoAccessList,
+    /// `ip access-list standard|extended NAME`.
+    IpAccessListStandard,
+    IpAccessListExtended,
+    NoIpAccessList,
+    /// Lines inside a named list; the `Seq` forms start with a sequence number.
+    AclPermit,
+    AclDeny,
+    AclSeqPermit,
+    AclSeqDeny,
+    NoAclSeq,
+    IpAccessGroupIn,
+    IpAccessGroupOut,
+    NoIpAccessGroupIn,
+    NoIpAccessGroupOut,
+    ClearAccessListCounters,
+    // port security (switches)
+    PortSecurity,
+    NoPortSecurity,
+    PortSecurityMaximum,
+    NoPortSecurityMaximum,
+    PortSecurityViolationShutdown,
+    PortSecurityViolationRestrict,
+    PortSecurityViolationProtect,
+    NoPortSecurityViolation,
+    PortSecurityMac,
+    NoPortSecurityMac,
+    PortSecurityMacSticky,
+    NoPortSecurityMacSticky,
+    ShowPortSecurity,
+    ShowPortSecurityInterface,
+    ShowPortSecurityAddress,
+    ShowInterfacesStatus,
+    ClearPortSecurity,
     ShowIpNatTranslations,
     ShowIpNatStatistics,
     ShowAccessLists,
@@ -645,15 +678,6 @@ static NAT_GLOBAL: &[Spec] = &[
     spec(Cmd::NoNatList, &[NO, IP_ROUTE[0], NAT, NAT_INSIDE, SOURCE, Kw("list", "Specify access list describing local addresses"), ACL_NUMBER, Line("Rest of the rule")]),
     spec(Cmd::NatPool, &[IP_ROUTE[0], NAT, Kw("pool", "Define pool of addresses"), Word("Pool name"), Ip("Start IP address"), Ip("End IP address"), Kw("netmask", "Specify the network mask"), Ip("Network mask")]),
     spec(Cmd::NoNatPool, &[NO, IP_ROUTE[0], NAT, Kw("pool", "Define pool of addresses"), Word("Pool name")]),
-    spec(Cmd::AccessListPermit, &[ACCESS_LIST, ACL_NUMBER, PERMIT, Ip("Address to match")]),
-    spec(Cmd::AccessListPermit, &[ACCESS_LIST, ACL_NUMBER, PERMIT, Ip("Address to match"), Ip("Wildcard bits")]),
-    spec(Cmd::AccessListPermit, &[ACCESS_LIST, ACL_NUMBER, PERMIT, Kw("any", "Any source host")]),
-    spec(Cmd::AccessListPermit, &[ACCESS_LIST, ACL_NUMBER, PERMIT, Kw("host", "A single host address"), Ip("Host address")]),
-    spec(Cmd::AccessListDeny, &[ACCESS_LIST, ACL_NUMBER, DENY, Ip("Address to match")]),
-    spec(Cmd::AccessListDeny, &[ACCESS_LIST, ACL_NUMBER, DENY, Ip("Address to match"), Ip("Wildcard bits")]),
-    spec(Cmd::AccessListDeny, &[ACCESS_LIST, ACL_NUMBER, DENY, Kw("any", "Any source host")]),
-    spec(Cmd::AccessListDeny, &[ACCESS_LIST, ACL_NUMBER, DENY, Kw("host", "A single host address"), Ip("Host address")]),
-    spec(Cmd::NoAccessList, &[NO, ACCESS_LIST, ACL_NUMBER]),
 ];
 
 static NAT_INTERFACE: &[Spec] = &[
@@ -668,7 +692,6 @@ const SHOW_NAT: Tok = Kw("nat", "IP NAT information");
 static NAT_EXEC: &[Spec] = &[
     spec(Cmd::ShowIpNatTranslations, &[SHOW, SHOW_IP, SHOW_NAT, Kw("translations", "Translation entries")]),
     spec(Cmd::ShowIpNatStatistics, &[SHOW, SHOW_IP, SHOW_NAT, Kw("statistics", "Translation statistics")]),
-    spec(Cmd::ShowAccessLists, &[SHOW, Kw("access-lists", "List access lists")]),
 ];
 
 static NAT_PRIV: &[Spec] = &[spec(
@@ -676,54 +699,165 @@ static NAT_PRIV: &[Spec] = &[spec(
     &[CLEAR, Kw("ip", "IP"), Kw("nat", "Clear NAT"), Kw("translation", "Clear dynamic translation"), Kw("*", "Delete all dynamic translations")],
 )];
 
+// ----- access lists -------------------------------------------------------
+
+const ACL_ANY_NUMBER: Tok = Num(1, 199, "IP access list number (1-99 standard, 100-199 extended)");
+const ACL_LINE: Tok = Line("Standard: any | host A | A [wildcard]. Extended: protocol source [port] destination [port]");
+const ACL_SEQ: Tok = Num(1, 2_147_483_647, "Sequence Number");
+const IP_ACL: [Tok; 2] = [Kw("ip", "Global IP configuration subcommands"), Kw("access-list", "Named access list")];
+const ACL_STANDARD: Tok = Kw("standard", "Standard Access List");
+const ACL_EXTENDED: Tok = Kw("extended", "Extended Access List");
+const ACL_NAME: Tok = Word("Access-list name");
+const ACCESS_GROUP: Tok = Kw("access-group", "Specify access control for packets");
+const ACL_GROUP_NAME: Tok = Word("Access-list name or number");
+const IN: Tok = Kw("in", "inbound packets");
+const OUT: Tok = Kw("out", "outbound packets");
+const SHOW_ACCESS_LISTS: Tok = Kw("access-lists", "List access lists");
+
+/// `access-list`, `ip access-list` and `ip access-group`, on routers and
+/// layer 3 switches (global configuration).
+static ACL_GLOBAL: &[Spec] = &[
+    spec(Cmd::AccessListPermit, &[ACCESS_LIST, ACL_ANY_NUMBER, PERMIT, ACL_LINE]),
+    spec(Cmd::AccessListDeny, &[ACCESS_LIST, ACL_ANY_NUMBER, DENY, ACL_LINE]),
+    spec(Cmd::NoAccessList, &[NO, ACCESS_LIST, ACL_ANY_NUMBER]),
+    spec(Cmd::IpAccessListStandard, &[IP_ACL[0], IP_ACL[1], ACL_STANDARD, ACL_NAME]),
+    spec(Cmd::IpAccessListExtended, &[IP_ACL[0], IP_ACL[1], ACL_EXTENDED, ACL_NAME]),
+    spec(Cmd::NoIpAccessList, &[NO, IP_ACL[0], IP_ACL[1], ACL_STANDARD, ACL_NAME]),
+    spec(Cmd::NoIpAccessList, &[NO, IP_ACL[0], IP_ACL[1], ACL_EXTENDED, ACL_NAME]),
+];
+
+/// Inside `ip access-list standard|extended NAME`.
+static ACL_MODE: &[Spec] = &[
+    spec(Cmd::AclPermit, &[PERMIT, ACL_LINE]),
+    spec(Cmd::AclDeny, &[DENY, ACL_LINE]),
+    spec(Cmd::AclSeqPermit, &[ACL_SEQ, PERMIT, ACL_LINE]),
+    spec(Cmd::AclSeqDeny, &[ACL_SEQ, DENY, ACL_LINE]),
+    spec(Cmd::NoAclSeq, &[NO, ACL_SEQ]),
+    spec(Cmd::Exit, &[Kw("exit", "Exit from access-list configuration mode")]),
+    spec(Cmd::End, &[CONFIG_END]),
+    spec(Cmd::Do, &[DO, Line("Exec Command")]),
+];
+
+/// `ip access-group` on a routed interface (router port, SVI).
+static ACL_INTERFACE: &[Spec] = &[
+    spec(Cmd::IpAccessGroupIn, &[IF_IP, ACCESS_GROUP, ACL_GROUP_NAME, IN]),
+    spec(Cmd::IpAccessGroupOut, &[IF_IP, ACCESS_GROUP, ACL_GROUP_NAME, OUT]),
+    spec(Cmd::NoIpAccessGroupIn, &[NO, IF_IP, ACCESS_GROUP, ACL_GROUP_NAME, IN]),
+    spec(Cmd::NoIpAccessGroupOut, &[NO, IF_IP, ACCESS_GROUP, ACL_GROUP_NAME, OUT]),
+];
+
+static ACL_EXEC: &[Spec] = &[
+    spec(Cmd::ShowAccessLists, &[SHOW, SHOW_ACCESS_LISTS]),
+    spec(Cmd::ShowAccessLists, &[SHOW, SHOW_ACCESS_LISTS, Word("Access list name or number")]),
+    spec(Cmd::ShowAccessLists, &[SHOW, SHOW_IP, SHOW_ACCESS_LISTS]),
+    spec(Cmd::ShowAccessLists, &[SHOW, SHOW_IP, SHOW_ACCESS_LISTS, Word("Access list name or number")]),
+];
+
+static ACL_PRIV: &[Spec] = &[
+    spec(Cmd::ClearAccessListCounters, &[CLEAR, Kw("access-list", "Clear access list statistical information"), Kw("counters", "Clear access list counters")]),
+    spec(
+        Cmd::ClearAccessListCounters,
+        &[CLEAR, Kw("access-list", "Clear access list statistical information"), Kw("counters", "Clear access list counters"), Word("Access list name or number")],
+    ),
+];
+
+// ----- port security -------------------------------------------------------
+
+const PORT_SECURITY: Tok = Kw("port-security", "Security related command");
+const PS_MAXIMUM: Tok = Kw("maximum", "Max secure addresses");
+const PS_VIOLATION: Tok = Kw("violation", "Security violation mode");
+const PS_MAC: Tok = Kw("mac-address", "Secure mac address");
+const PS_STICKY: Tok = Kw("sticky", "Configure dynamic secure addresses as sticky");
+
+static PORT_SECURITY_INTERFACE: &[Spec] = &[
+    spec(Cmd::PortSecurity, &[SWITCHPORT, PORT_SECURITY]),
+    spec(Cmd::NoPortSecurity, &[NO, SWITCHPORT, PORT_SECURITY]),
+    spec(Cmd::PortSecurityMaximum, &[SWITCHPORT, PORT_SECURITY, PS_MAXIMUM, Num(1, 132, "Maximum addresses")]),
+    spec(Cmd::NoPortSecurityMaximum, &[NO, SWITCHPORT, PORT_SECURITY, PS_MAXIMUM]),
+    spec(Cmd::PortSecurityViolationShutdown, &[SWITCHPORT, PORT_SECURITY, PS_VIOLATION, Kw("shutdown", "Security violation shuts down the interface")]),
+    spec(Cmd::PortSecurityViolationRestrict, &[SWITCHPORT, PORT_SECURITY, PS_VIOLATION, Kw("restrict", "Security violation restricts the interface: drop and log")]),
+    spec(Cmd::PortSecurityViolationProtect, &[SWITCHPORT, PORT_SECURITY, PS_VIOLATION, Kw("protect", "Security violation protects the interface: drop silently")]),
+    spec(Cmd::NoPortSecurityViolation, &[NO, SWITCHPORT, PORT_SECURITY, PS_VIOLATION]),
+    spec(Cmd::PortSecurityMac, &[SWITCHPORT, PORT_SECURITY, PS_MAC, Word("48 bit mac address, e.g. 0001.6364.1c7d")]),
+    spec(Cmd::PortSecurityMacSticky, &[SWITCHPORT, PORT_SECURITY, PS_MAC, PS_STICKY]),
+    spec(Cmd::NoPortSecurityMac, &[NO, SWITCHPORT, PORT_SECURITY, PS_MAC, Word("48 bit mac address")]),
+    spec(Cmd::NoPortSecurityMacSticky, &[NO, SWITCHPORT, PORT_SECURITY, PS_MAC, PS_STICKY]),
+];
+
+static PORT_SECURITY_EXEC: &[Spec] = &[
+    spec(Cmd::ShowPortSecurity, &[SHOW, PORT_SECURITY]),
+    spec(Cmd::ShowPortSecurityInterface, &[SHOW, PORT_SECURITY, Kw("interface", "Show secure interface"), Iface]),
+    spec(Cmd::ShowPortSecurityAddress, &[SHOW, PORT_SECURITY, Kw("address", "Show secure address")]),
+    spec(Cmd::ShowInterfacesStatus, &[SHOW, INTERFACES, Kw("status", "Show interface line status")]),
+];
+
+static PORT_SECURITY_PRIV: &[Spec] = &[
+    spec(Cmd::ClearPortSecurity, &[CLEAR, PORT_SECURITY, Kw("all", "Clear all secure addresses")]),
+    spec(Cmd::ClearPortSecurity, &[CLEAR, PORT_SECURITY, Kw("dynamic", "Clear dynamic secure addresses")]),
+    spec(Cmd::ClearPortSecurity, &[CLEAR, PORT_SECURITY, Kw("sticky", "Clear sticky secure addresses")]),
+];
+
 pub fn specs_for(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
     use Platform::*;
     let groups: &[&'static [Spec]] = match (platform, mode) {
-        (Router, CliMode::UserExec) => &[EXEC_COMMON, ROUTER_EXEC, ROUTING_EXEC, NAT_EXEC, STANDBY_EXEC, CLOCK_EXEC],
+        (Router, CliMode::UserExec) => &[EXEC_COMMON, ROUTER_EXEC, ROUTING_EXEC, NAT_EXEC, ACL_EXEC, STANDBY_EXEC, CLOCK_EXEC],
         (Router, CliMode::PrivExec) => &[
             EXEC_COMMON,
             ROUTER_EXEC,
             ROUTING_EXEC,
             NAT_EXEC,
+            ACL_EXEC,
             STANDBY_EXEC,
             CLOCK_EXEC,
             PRIV_ONLY,
             ROUTER_PRIV,
             ROUTING_PRIV,
             NAT_PRIV,
+            ACL_PRIV,
         ],
         (Router, CliMode::GlobalConfig) => {
-            &[GLOBAL_COMMON, ROUTER_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL, CLOCK_GLOBAL, ROUTING_GLOBAL, NAT_GLOBAL]
+            &[GLOBAL_COMMON, ROUTER_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL, CLOCK_GLOBAL, ROUTING_GLOBAL, NAT_GLOBAL, ACL_GLOBAL]
         }
         (Router, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => {
-            &[ROUTER_INTERFACE, IP_INTERFACE, OSPF_INTERFACE, NAT_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON]
+            &[ROUTER_INTERFACE, IP_INTERFACE, ACL_INTERFACE, OSPF_INTERFACE, NAT_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON]
         }
         (Router | L3Switch, CliMode::RouterOspf) => &[OSPF_ROUTER, ROUTER_MODE_COMMON],
         (Router | L3Switch, CliMode::RouterRip) => &[RIP_ROUTER, ROUTER_MODE_COMMON],
+        (Router | L3Switch, CliMode::AclConfig(..)) => &[ACL_MODE],
         (Router, CliMode::DhcpConfig(_)) | (L3Switch, CliMode::DhcpConfig(_)) => &[DHCP_CONFIG],
-        (Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC],
-        (Switch, CliMode::PrivExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, PRIV_ONLY, SWITCH_PRIV],
+        (Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, PORT_SECURITY_EXEC],
+        (Switch, CliMode::PrivExec) => {
+            &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, PORT_SECURITY_EXEC, PRIV_ONLY, SWITCH_PRIV, PORT_SECURITY_PRIV]
+        }
         (Switch, CliMode::GlobalConfig) => &[GLOBAL_COMMON, SWITCH_GLOBAL, PORT_CHANNEL_GLOBAL],
-        (Switch | L3Switch, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => &[SWITCH_INTERFACE, CHANNEL_INTERFACE, INTERFACE_COMMON],
+        (Switch | L3Switch, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => {
+            &[SWITCH_INTERFACE, PORT_SECURITY_INTERFACE, CHANNEL_INTERFACE, INTERFACE_COMMON]
+        }
         (Switch | L3Switch, CliMode::PortChannelConfig(_)) => &[SWITCH_INTERFACE, INTERFACE_COMMON],
         (Switch | L3Switch, CliMode::VlanConfig(_)) => &[VLAN_CONFIG],
-        (L3Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, ROUTER_EXEC, ROUTING_EXEC, STANDBY_EXEC],
+        (L3Switch, CliMode::UserExec) => {
+            &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, PORT_SECURITY_EXEC, ROUTER_EXEC, ROUTING_EXEC, ACL_EXEC, STANDBY_EXEC]
+        }
         (L3Switch, CliMode::PrivExec) => &[
             EXEC_COMMON,
             SWITCH_EXEC,
             CHANNEL_EXEC,
+            PORT_SECURITY_EXEC,
             ROUTER_EXEC,
             ROUTING_EXEC,
+            ACL_EXEC,
             STANDBY_EXEC,
             PRIV_ONLY,
             SWITCH_PRIV,
+            PORT_SECURITY_PRIV,
             ROUTER_PRIV,
             ROUTING_PRIV,
+            ACL_PRIV,
         ],
         (L3Switch, CliMode::GlobalConfig) => {
-            &[GLOBAL_COMMON, SWITCH_GLOBAL, PORT_CHANNEL_GLOBAL, L3_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL, ROUTING_GLOBAL]
+            &[GLOBAL_COMMON, SWITCH_GLOBAL, PORT_CHANNEL_GLOBAL, L3_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL, ROUTING_GLOBAL, ACL_GLOBAL]
         }
-        (L3Switch, CliMode::SviConfig(_)) => &[IP_INTERFACE, OSPF_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON],
+        (L3Switch, CliMode::SviConfig(_)) => &[IP_INTERFACE, ACL_INTERFACE, OSPF_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON],
         _ => &[],
     };
     groups.iter().flat_map(|g| g.iter()).collect()
@@ -1022,7 +1156,7 @@ mod tests {
     fn help_and_complete() {
         let specs = specs_for(Platform::Router, CliMode::PrivExec);
         let h = help(&specs, "show ip ", &[]).unwrap();
-        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["dhcp", "interface", "nat", "ospf", "protocols", "rip", "route"]);
+        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["access-lists", "dhcp", "interface", "nat", "ospf", "protocols", "rip", "route"]);
         assert_eq!(complete(&specs, "conf", &[]).as_deref(), Some("configure "));
         assert_eq!(complete(&specs, "c", &[]), None);
     }

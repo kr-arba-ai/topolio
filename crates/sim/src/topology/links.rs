@@ -23,11 +23,13 @@ impl Topology {
             for (i, ifc) in dev.node.ports().iter().enumerate() {
                 let here = Endpoint { device: dev.id, iface: i };
                 let up = ifc.admin_up
+                    && !ifc.err_disabled
                     && ifc.link.and_then(|l| self.links.get(&l)).is_some_and(|link| {
+                        // An err-disabled port is dark, so its peer sees no link either.
                         let peer_up = link
                             .other(here)
                             .and_then(|p| self.iface(p))
-                            .is_some_and(|p| p.admin_up);
+                            .is_some_and(|p| p.admin_up && !p.err_disabled);
                         peer_up && self.cable_works(link)
                     });
                 wanted.push((here, up));

@@ -7,6 +7,7 @@
 //! interfaces"); only physical ports are cabled. [`Router::to_wire`] turns
 //! a frame sent on a subinterface into a tagged frame on its parent port.
 
+use crate::acl::AclDir;
 use crate::addr::{self, MacAddr};
 use crate::cli::IosShell;
 use crate::device::{Action, Timer};
@@ -123,6 +124,8 @@ pub struct RouterRuntime {
     pub ospf: crate::ospf::OspfRuntime,
     pub rip: crate::rip::RipRuntime,
     pub nat: crate::nat::NatRuntime,
+    /// How often each access list line matched (see `acl.rs`).
+    pub acl_hits: crate::acl::AclHits,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -159,8 +162,14 @@ pub struct Router {
     pub nat: crate::nat::NatConfig,
     /// Standard numbered access lists (`access-list 1 permit ...`).
     /// Saved as a list: numeric map keys don't survive `#[serde(flatten)]`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "crate::nat::acl_list")]
-    pub acls: BTreeMap<u16, Vec<crate::nat::AclEntry>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "crate::acl::acl_list")]
+    pub acls: BTreeMap<u16, Vec<crate::acl::AclEntry>>,
+    /// `ip access-list standard|extended NAME`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_acls: Vec<crate::acl::NamedAcl>,
+    /// `ip access-group`: lists bound to interfaces, by interface name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub acl_bindings: BTreeMap<String, crate::acl::AclBinding>,
     #[serde(skip)]
     pub rt: RouterRuntime,
 }
@@ -190,6 +199,8 @@ impl Router {
             rip: None,
             nat: crate::nat::NatConfig::default(),
             acls: BTreeMap::new(),
+            named_acls: Vec::new(),
+            acl_bindings: BTreeMap::new(),
             rt: RouterRuntime::default(),
         }
     }
@@ -211,6 +222,8 @@ impl Router {
             rip: None,
             nat: crate::nat::NatConfig::default(),
             acls: BTreeMap::new(),
+            named_acls: Vec::new(),
+            acl_bindings: BTreeMap::new(),
             rt: RouterRuntime::default(),
         }
     }
@@ -286,6 +299,7 @@ impl Router {
         self.ospf_ifaces.remove(name);
         self.nat.inside.retain(|n| n != name);
         self.nat.outside.retain(|n| n != name);
+        self.acl_forget_iface(name);
     }
 
     /// Re-points static routes and ARP entries after interfaces moved.
@@ -329,6 +343,11 @@ impl Router {
                     }
                     _ => Action::Send { iface, frame },
                 },
+                // A drop on a subinterface is shown on the cable of its port.
+                Action::Dropped { iface, frame, reason } => {
+                    let port = self.interfaces[iface].parent.unwrap_or(iface);
+                    Action::Dropped { iface: port, frame, reason }
+                }
                 other => other,
             })
             .collect()
@@ -510,6 +529,10 @@ impl Router {
             }
             return;
         }
+        if let Some(reason) = self.acl_denies(iface, AclDir::In, &pkt) {
+            self.drop_denied(iface, src_mac, &pkt, reason, actions);
+            return;
+        }
         // NAT: a packet from outside is translated before it is routed.
         if self.nat_is_outside(iface) {
             self.nat_inbound(&mut pkt, now);
@@ -535,9 +558,24 @@ impl Router {
                 return;
             }
         }
+        // Outbound lists see the packet as it leaves (after NAT).
+        if let Some((out, _)) = self.resolve_next_hop(forwarded.dst) {
+            if let Some(reason) = self.acl_denies(out, AclDir::Out, &forwarded) {
+                self.drop_denied(out, src_mac, &pkt, reason, actions);
+                return;
+            }
+        }
         if let SendOutcome::NoRoute = self.send_ip(forwarded, actions) {
             self.send_icmp_error(&pkt, IcmpType::DestinationUnreachable, actions);
         }
+    }
+
+    /// An access list denied `pkt`: report the drop and, for a ping, tell
+    /// the sender it is unreachable (IOS: administratively prohibited).
+    fn drop_denied(&mut self, iface: usize, src_mac: MacAddr, pkt: &Ipv4Packet, reason: String, actions: &mut Vec<Action>) {
+        let frame = Frame::new(src_mac, self.interfaces[iface].mac, FramePayload::Ipv4(pkt.clone()));
+        actions.push(Action::Dropped { iface, frame, reason });
+        self.send_icmp_error(pkt, IcmpType::DestinationUnreachable, actions);
     }
 
     fn deliver_local(&mut self, iface: usize, src_mac: MacAddr, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {

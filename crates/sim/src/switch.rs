@@ -103,11 +103,20 @@ pub struct SwitchPort {
     /// EtherChannel membership.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<ChannelGroup>,
+    /// `switchport port-security ...` (see `portsec.rs`).
+    #[serde(default, skip_serializing_if = "crate::portsec::PortSecurity::is_default")]
+    pub security: crate::portsec::PortSecurity,
 }
 
 impl Default for SwitchPort {
     fn default() -> Self {
-        SwitchPort { mode: PortMode::Access, access_vlan: DEFAULT_VLAN, native_vlan: DEFAULT_VLAN, channel: None }
+        SwitchPort {
+            mode: PortMode::Access,
+            access_vlan: DEFAULT_VLAN,
+            native_vlan: DEFAULT_VLAN,
+            channel: None,
+            security: Default::default(),
+        }
     }
 }
 
@@ -206,6 +215,8 @@ pub struct SwitchRuntime {
     pub lacp: BTreeMap<usize, LacpPartner>,
     /// Channel group each port is bundled in (empty until computed).
     pub bundle: Vec<Option<u16>>,
+    /// Port security: learned addresses and violation counters.
+    pub security: crate::portsec::PortSecurityRuntime,
 }
 
 /// Spanning tree state of one port, as `show spanning-tree` names it.
@@ -425,6 +436,8 @@ impl Switch {
     /// A port lost its link: forget what was learned through it.
     pub fn port_down(&mut self, port: usize) {
         self.forget_port(port);
+        // Dynamic secure addresses are forgotten when the link goes down.
+        self.rt.security.dynamic.remove(&port);
         self.rt.lacp.remove(&port);
     }
 
@@ -629,7 +642,9 @@ impl Switch {
     }
 
     /// Hands a frame to the routing engine on the SVI of `vlan`.
-    fn to_engine(&mut self, vlan: u16, frame: &Frame, now: u64) -> Vec<Action> {
+    /// `from_port` is where the frame came in: access list drops of the
+    /// engine are shown on that port's cable.
+    fn to_engine(&mut self, vlan: u16, frame: &Frame, from_port: usize, now: u64) -> Vec<Action> {
         let Some(svi) = self.svi(vlan) else { return Vec::new() };
         let Some(engine) = self.l3.as_mut() else { return Vec::new() };
         if !engine.interfaces[svi].oper_up {
@@ -638,7 +653,14 @@ impl Switch {
         let mut copy = frame.clone();
         copy.vlan = None;
         let actions = engine.receive(svi, copy, now);
-        self.engine_out(actions, now)
+        let (drops, actions): (Vec<Action>, Vec<Action>) = actions.into_iter().partition(|a| matches!(a, Action::Dropped { .. }));
+        let mut out = self.engine_out(actions, now);
+        for drop in drops {
+            if let Action::Dropped { frame, reason, .. } = drop {
+                out.push(Action::Dropped { iface: from_port, frame, reason });
+            }
+        }
+        out
     }
 
     /// True if a unicast frame is addressed to the routing engine itself.
@@ -696,6 +718,11 @@ impl Switch {
         if !self.vlans.contains_key(&vlan) {
             return actions;
         }
+        let secure = self.check_port_security(port, &frame, vlan);
+        actions.extend(secure.actions);
+        if secure.drop {
+            return actions;
+        }
         // A bundle counts as one port.
         let port = self.logical(port);
         // Learn (or refresh) where the sender lives.
@@ -704,7 +731,7 @@ impl Switch {
         }
 
         if self.for_engine(vlan, frame.dst) {
-            return self.to_engine(vlan, &frame, now);
+            return self.to_engine(vlan, &frame, port, now);
         }
         let known = if frame.dst.is_multicast() { None } else { self.lookup(vlan, frame.dst, now) };
         let out_ports: Vec<usize> = match known {
@@ -717,7 +744,7 @@ impl Switch {
         self.send_out(&frame, vlan, out_ports, &mut actions);
         // The SVI is a member of the VLAN too.
         if frame.dst.is_multicast() && self.is_layer3() {
-            actions.extend(self.to_engine(vlan, &frame, now));
+            actions.extend(self.to_engine(vlan, &frame, port, now));
         }
         actions
     }

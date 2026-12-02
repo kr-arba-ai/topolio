@@ -302,6 +302,13 @@ button {
   fill: var(--blocking);
 }
 
+/* Port security shut the port down: darker than a plain down port, with a ring. */
+.port-dot.errdisabled {
+  fill: #7f1d1d;
+  stroke: #fca5a5;
+  stroke-width: 2.5;
+}
+
 .port-label {
   font-size: 11px;
   fill: var(--muted);

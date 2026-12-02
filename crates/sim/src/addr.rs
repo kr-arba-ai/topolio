@@ -35,6 +35,29 @@ impl MacAddr {
         MacAddr([0x02, 0x4e, 0x53, b[5], b[6], b[7]])
     }
 
+    /// Reads `0001.6364.1c7d` (IOS), `00:01:63:64:1c:7d` or `00-01-63-64-1c-7d`.
+    pub fn parse(text: &str) -> Option<MacAddr> {
+        let digits: String = if text.contains('.') && text.split('.').count() == 3 && text.split('.').all(|g| g.len() == 4) {
+            text.replace('.', "")
+        } else if text.contains(':') || text.contains('-') {
+            let parts: Vec<&str> = text.split([':', '-']).collect();
+            if parts.len() != 6 || parts.iter().any(|p| p.len() != 2) {
+                return None;
+            }
+            parts.concat()
+        } else {
+            return None;
+        };
+        if digits.len() != 12 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let mut bytes = [0u8; 6];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&digits[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        Some(MacAddr(bytes))
+    }
+
     pub fn is_broadcast(&self) -> bool {
         *self == Self::BROADCAST
     }
@@ -104,6 +127,15 @@ mod tests {
         assert_eq!(mask_to_prefix(Ipv4Addr::new(0, 0, 0, 0)), Some(0));
         assert_eq!(mask_to_prefix(Ipv4Addr::new(255, 0, 255, 0)), None);
         assert_eq!(prefix_to_mask(30), Ipv4Addr::new(255, 255, 255, 252));
+    }
+
+    #[test]
+    fn mac_parse() {
+        let mac = MacAddr::from_counter(1);
+        assert_eq!(MacAddr::parse("024e.5300.0001"), Some(mac));
+        assert_eq!(MacAddr::parse("02:4E:53:00:00:01"), Some(mac));
+        assert_eq!(MacAddr::parse("024e.5300"), None);
+        assert_eq!(MacAddr::parse("zz4e.5300.0001"), None);
     }
 
     #[test]

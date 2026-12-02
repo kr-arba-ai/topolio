@@ -1,13 +1,14 @@
 //! Router-only commands: addressing, static routes, ping, ARP and routing
 //! table output.
 
-use super::commands::{iface_arg, ip_arg, num_arg, word_arg};
+use super::commands::{iface_arg, ip_arg, line_arg, num_arg, word_arg};
 use super::parser::{Arg, Cmd};
 use super::{CliMode, IosDevice, IosShell, Platform};
 use crate::addr;
 use crate::device::Action;
 use crate::interface::{find_interface, IfaceAddr, Interface};
-use crate::nat::{AclEntry, NatPool, NatRule, NatTarget};
+use crate::acl::{self, AclDir, AclPlace, NamedAcl};
+use crate::nat::{NatPool, NatRule, NatTarget};
 use crate::ospf::{OspfConfig, OspfNetwork};
 use crate::rip::RipConfig;
 use crate::router::{RouteSource, RouteTarget, Router, StaticRoute, ROUTER_MODEL};
@@ -175,6 +176,7 @@ impl IosDevice for Router {
             }
             None => out.push_str(" no ip address\n"),
         }
+        self.acl_iface_config_lines(&ifc.name, out);
         self.nat_iface_config_lines(&ifc.name, out);
         self.ospf_iface_config_lines(&ifc.name, out);
         self.hsrp_config_lines(&ifc.name, out);
@@ -700,19 +702,78 @@ impl Router {
             }
             Cmd::AccessListPermit | Cmd::AccessListDeny => {
                 let n = num_arg(args, 0) as u16;
-                let (network, wildcard) = match (args.get(1), args.get(2)) {
-                    (Some(Arg::Ip(ip)), Some(Arg::Ip(w))) => (Ipv4Addr::from(u32::from(*ip) & !u32::from(*w)), *w),
-                    (Some(Arg::Ip(ip)), None) => (*ip, Ipv4Addr::UNSPECIFIED),
-                    _ => (Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST),
-                };
-                let entry = AclEntry { permit: cmd == Cmd::AccessListPermit, network, wildcard };
-                let list = self.acls.entry(n).or_default();
-                if !list.contains(&entry) {
-                    list.push(entry);
+                let entry = acl::parse_entry(acl::number_is_extended(n), cmd == Cmd::AccessListPermit, &line_arg(args, 1));
+                match entry.and_then(|e| self.acl_add(&n.to_string(), e, AclPlace::End)) {
+                    Ok(()) => {}
+                    Err(msg) => {
+                        say(actions, format!("{msg}\n"));
+                        return true;
+                    }
                 }
             }
             Cmd::NoAccessList => {
-                self.acls.remove(&(num_arg(args, 0) as u16));
+                self.acl_delete(&num_arg(args, 0).to_string());
+            }
+            Cmd::IpAccessListStandard | Cmd::IpAccessListExtended => {
+                let (name, extended) = (word_arg(args, 0), cmd == Cmd::IpAccessListExtended);
+                if name.parse::<u16>().is_ok() {
+                    say(actions, "% Named access lists cannot be numbers here; use \"access-list <number> ...\"\n".into());
+                    return true;
+                }
+                match self.named_acls.iter().position(|a| a.name == name) {
+                    Some(i) if self.named_acls[i].extended != extended => {
+                        let kind = if self.named_acls[i].extended { "an extended" } else { "a standard" };
+                        say(actions, format!("% Access-list {name} is {kind} list\n"));
+                        return true;
+                    }
+                    Some(i) => self.shell.mode = CliMode::AclConfig(i, extended),
+                    None => {
+                        self.named_acls.push(NamedAcl { name, extended, entries: Vec::new() });
+                        self.shell.mode = CliMode::AclConfig(self.named_acls.len() - 1, extended);
+                    }
+                }
+            }
+            Cmd::NoIpAccessList => {
+                if !self.acl_delete(&word_arg(args, 0)) {
+                    say(actions, "% Access list does not exist\n".into());
+                    return true;
+                }
+            }
+            Cmd::AclPermit | Cmd::AclDeny | Cmd::AclSeqPermit | Cmd::AclSeqDeny | Cmd::NoAclSeq => {
+                let CliMode::AclConfig(index, extended) = mode else { return false };
+                let Some(id) = self.named_acls.get(index).map(|a| a.name.clone()) else { return true };
+                let result = match cmd {
+                    Cmd::NoAclSeq => {
+                        if self.acl_remove_seq(&id, num_arg(args, 0)) {
+                            Ok(())
+                        } else {
+                            Err("% Invalid sequence number".to_string())
+                        }
+                    }
+                    _ => {
+                        let permit = matches!(cmd, Cmd::AclPermit | Cmd::AclSeqPermit);
+                        let (place, line) = match cmd {
+                            Cmd::AclPermit | Cmd::AclDeny => (AclPlace::End, line_arg(args, 0)),
+                            _ => (AclPlace::Seq(num_arg(args, 0)), line_arg(args, 1)),
+                        };
+                        acl::parse_entry(extended, permit, &line).and_then(|e| self.acl_add(&id, e, place))
+                    }
+                };
+                if let Err(msg) = result {
+                    say(actions, format!("{msg}\n"));
+                    return true;
+                }
+            }
+            Cmd::IpAccessGroupIn | Cmd::IpAccessGroupOut | Cmd::NoIpAccessGroupIn | Cmd::NoIpAccessGroupOut => {
+                let Some(i) = iface_mode else { return true };
+                let dir = if matches!(cmd, Cmd::IpAccessGroupIn | Cmd::NoIpAccessGroupIn) { AclDir::In } else { AclDir::Out };
+                let id = matches!(cmd, Cmd::IpAccessGroupIn | Cmd::IpAccessGroupOut).then(|| word_arg(args, 0));
+                self.acl_bind(i, dir, id);
+            }
+            Cmd::ClearAccessListCounters => {
+                let id = args.first().map(|_| word_arg(args, 0));
+                self.acl_clear_counters(id.as_deref());
+                return true;
             }
             Cmd::ShowIpNatTranslations => {
                 say(actions, self.show_ip_nat_translations(now));
@@ -723,7 +784,8 @@ impl Router {
                 return true;
             }
             Cmd::ShowAccessLists => {
-                say(actions, self.show_access_lists());
+                let only = args.first().map(|_| word_arg(args, 0));
+                say(actions, self.show_access_lists(only.as_deref()));
                 return true;
             }
             Cmd::ClearIpNatTranslations => {

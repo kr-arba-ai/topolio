@@ -29,6 +29,9 @@ pub enum PacketKind {
     Ospf,
     /// RIP routing updates (UDP 520).
     Rip,
+    /// A packet a device threw away on purpose: denied by an access list
+    /// or by port security. Shown where it was dropped.
+    Drop,
 }
 
 /// One protocol layer of a packet, shown in the client's detail pane.

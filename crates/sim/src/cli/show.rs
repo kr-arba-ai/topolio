@@ -55,6 +55,7 @@ pub fn running_config<D: IosDevice>(dev: &D) -> String {
         }
         body.push_str("!\n");
     }
+    dev.config_extra_interfaces(&mut body);
     dev.config_global_lines(&mut body);
     body.push_str("!\n!\nline con 0\n!\nend\n");
     format!("Building configuration...\n\nCurrent configuration : {} bytes\n{body}\n", body.len())

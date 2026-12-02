@@ -12,6 +12,15 @@ impl MacAddr {
     pub const ZERO: MacAddr = MacAddr([0; 6]);
     /// Destination of spanning tree BPDUs (never forwarded by switches).
     pub const STP_MULTICAST: MacAddr = MacAddr([0x01, 0x80, 0xc2, 0, 0, 0]);
+    /// Destination of LACP (IEEE "slow protocols"); never forwarded either.
+    pub const SLOW_PROTOCOLS: MacAddr = MacAddr([0x01, 0x80, 0xc2, 0, 0, 0x02]);
+    /// IPv4 multicast 224.0.0.2 ("all routers"), where HSRP hellos go.
+    pub const ALL_ROUTERS: MacAddr = MacAddr([0x01, 0x00, 0x5e, 0, 0, 0x02]);
+
+    /// HSRP version 1 virtual MAC of a group: `0000.0c07.acXX`.
+    pub fn hsrp_virtual(group: u8) -> Self {
+        MacAddr([0x00, 0x00, 0x0c, 0x07, 0xac, group])
+    }
 
     /// Builds a unique, locally administered address (`02:4e:53` = "NS").
     pub fn from_counter(n: u64) -> Self {
@@ -21,6 +30,11 @@ impl MacAddr {
 
     pub fn is_broadcast(&self) -> bool {
         *self == Self::BROADCAST
+    }
+
+    /// Group address (broadcast included): the lowest bit of the first byte.
+    pub fn is_multicast(&self) -> bool {
+        self.0[0] & 1 == 1
     }
 }
 

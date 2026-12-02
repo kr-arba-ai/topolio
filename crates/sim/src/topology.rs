@@ -7,7 +7,7 @@ use crate::interface::{IfaceAddr, Interface, LinkReport};
 use crate::packet::Frame;
 use crate::pc::{Pc, PC_MODEL};
 use crate::router::{Router, ROUTER_MODEL};
-use crate::switch::{Switch, SWITCH_MODEL};
+use crate::switch::{Switch, L3_SWITCH_MODEL, SWITCH_MODEL};
 use crate::{DeviceId, LinkId};
 use std::net::Ipv4Addr;
 use serde::{Deserialize, Serialize};
@@ -224,6 +224,7 @@ impl Topology {
         let (node, model, prefix) = match kind {
             DeviceKind::Router => (Node::Router(Router::new(next_mac)), ROUTER_MODEL, "Router"),
             DeviceKind::Switch => (Node::Switch(Switch::new(next_mac)), SWITCH_MODEL, "Switch"),
+            DeviceKind::L3Switch => (Node::Switch(Switch::new_layer3(next_mac)), L3_SWITCH_MODEL, "L3Switch"),
             DeviceKind::Pc => (Node::Pc(Pc::new(next_mac)), PC_MODEL, "PC"),
         };
         self.next_mac = counter;
@@ -386,7 +387,8 @@ impl Topology {
     /// a straight-through one. Routers and PCs are one class (their ports
     /// transmit on the same pins), switches the other.
     fn correct_cable(&self, a: DeviceId, b: DeviceId) -> CableType {
-        let is_switch = |id| self.devices.get(&id).is_some_and(|d| d.kind() == DeviceKind::Switch);
+        let is_switch =
+            |id| self.devices.get(&id).is_some_and(|d| matches!(d.kind(), DeviceKind::Switch | DeviceKind::L3Switch));
         if is_switch(a) == is_switch(b) {
             CableType::Crossover
         } else {
@@ -1295,5 +1297,181 @@ mod tests {
         let json = serde_json::json!({"id": 9, "x": 0.0, "y": 0.0, "w": 100.0, "h": 50.0, "text": ""});
         let old: crate::note::Note = serde_json::from_value(json).unwrap();
         assert_eq!(old.color, "yellow");
+    }
+
+    fn device_id(t: &Topology, name: &str) -> DeviceId {
+        t.view().devices.iter().find(|d| d.name == name).unwrap().id
+    }
+
+    fn switch(t: &Topology, id: DeviceId) -> &Switch {
+        match &t.devices[&id].node {
+            Node::Switch(s) => s,
+            _ => panic!("not a switch"),
+        }
+    }
+
+    fn ping_ok(t: &mut Topology, pc: DeviceId, ip: &str) -> String {
+        t.console_input(pc, &format!("ping {ip}"));
+        run_for(t, 40_000);
+        let out = log(t, pc);
+        let last = out.rsplit("Pinging").next().unwrap_or_default().to_string();
+        last
+    }
+
+    #[test]
+    fn l2_lacp_lab_bundles_both_links_and_survives_losing_one() {
+        let mut t = crate::lab::lacp_l2_lab();
+        run_for(&mut t, 10_000);
+        let (sw1, sw2, pc1) = (device_id(&t, "SW1"), device_id(&t, "SW2"), device_id(&t, "PC1"));
+        assert_eq!(switch(&t, sw1).bundled_ports(1).len(), 2, "both links bundled on SW1");
+        assert_eq!(switch(&t, sw2).bundled_ports(1).len(), 2, "both links bundled on SW2");
+        assert!(blocked_ports(&t).is_empty(), "no port blocked: {:?}", blocked_ports(&t));
+        assert!(packets(&mut t).iter().any(|p| p.kind == PacketKind::Lacp));
+
+        type_lines(&mut t, sw1, &["show etherchannel summary", "show lacp neighbor", "show spanning-tree", "show running-config"]);
+        let out = log(&t, sw1);
+        assert!(out.contains("1      Po1(SU)       LACP        Gi0/1(P) Gi0/2(P)"), "{out}");
+        assert!(out.contains("SP     bndl"), "{out}");
+        assert!(out.contains("Po1              Desg FWD 3"), "{out}");
+        assert!(out.contains("interface Port-channel1\n description to peer switch\n switchport mode trunk"), "{out}");
+        assert!(out.contains(" switchport mode trunk\n channel-group 1 mode active"), "{out}");
+
+        let out = ping_ok(&mut t, pc1, "192.168.10.12");
+        assert!(out.contains("Lost = 0"), "{out}");
+
+        // Losing one member keeps the channel up on the other.
+        type_lines(&mut t, sw1, &["conf t", "int g0/1", "shutdown", "end"]);
+        run_for(&mut t, 1_000);
+        assert_eq!(switch(&t, sw1).bundled_ports(1).len(), 1);
+        let out = ping_ok(&mut t, pc1, "192.168.10.12");
+        assert!(out.contains("Lost = 0"), "{out}");
+
+        // passive on both sides: nobody starts LACP, no bundle, STP blocks one link.
+        type_lines(&mut t, sw1, &["conf t", "int g0/1", "no shutdown", "channel-group 1 mode passive", "int g0/2", "channel-group 1 mode passive", "end"]);
+        run_for(&mut t, 12_000);
+        assert!(switch(&t, sw1).bundled_ports(1).is_empty());
+        assert_eq!(blocked_ports(&t).len(), 1, "{:?}", blocked_ports(&t));
+        let out = ping_ok(&mut t, pc1, "192.168.10.12");
+        assert!(out.contains("Lost = 0"), "{out}");
+
+        // Back to active: bundled again, nothing blocked.
+        type_lines(&mut t, sw1, &["conf t", "int g0/1", "channel-group 1 mode active", "int g0/2", "channel-group 1 mode active", "end"]);
+        run_for(&mut t, 8_000);
+        assert_eq!(switch(&t, sw1).bundled_ports(1).len(), 2);
+        assert!(blocked_ports(&t).is_empty());
+
+        // Mixing LACP and "on" in one group is refused.
+        type_lines(&mut t, sw1, &["conf t", "int g0/1", "channel-group 1 mode on", "end"]);
+        assert!(log(&t, sw1).contains("Invalid EtherChannel mode"));
+    }
+
+    #[test]
+    fn l3_svi_lab_routes_between_vlans_and_serves_dhcp() {
+        let mut t = crate::lab::l3_svi_lab();
+        run_for(&mut t, 8_000);
+        let (l3, pc10, pc30) = (device_id(&t, "L3SW1"), device_id(&t, "PC10"), device_id(&t, "PC30"));
+        assert_eq!(t.view().devices.iter().find(|d| d.id == l3).unwrap().kind, DeviceKind::L3Switch);
+        assert_eq!(pc_addr(&t, pc30).as_deref(), Some("192.168.30.10"));
+
+        let out = ping_ok(&mut t, pc10, "192.168.20.11");
+        assert!(out.contains("Received = 3, Lost = 1") || out.contains("Lost = 0"), "{out}");
+        let out = ping_ok(&mut t, pc10, "192.168.30.10");
+        assert!(out.contains("Received = 4") || out.contains("Received = 3"), "{out}");
+
+        type_lines(&mut t, l3, &["show ip interface brief", "show ip route", "show running-config"]);
+        let out = log(&t, l3);
+        assert!(out.contains("Vlan10                 192.168.10.1    YES manual up"), "{out}");
+        assert!(out.contains("C       192.168.20.0/24 is directly connected, Vlan20"), "{out}");
+        assert!(out.contains("interface Vlan30\n description MGMT gateway\n ip address 192.168.30.1 255.255.255.0\n!"), "{out}");
+        assert!(out.contains("ip routing\n!"), "{out}");
+
+        // The switch pings from its SVI.
+        t.console_input(l3, "ping 192.168.10.11");
+        run_for(&mut t, 20_000);
+        assert!(log(&t, l3).contains("Success rate is 100 percent (5/5)"), "{}", log(&t, l3));
+
+        // Without ip routing the VLANs are cut off from each other.
+        type_lines(&mut t, l3, &["conf t", "no ip routing", "end"]);
+        let out = ping_ok(&mut t, pc10, "192.168.20.11");
+        assert!(out.contains("Received = 0"), "{out}");
+        type_lines(&mut t, l3, &["conf t", "ip routing", "end"]);
+        let out = ping_ok(&mut t, pc10, "192.168.20.11");
+        assert!(out.contains("Lost = 0"), "{out}");
+
+        // Saved and loaded, the SVIs come back.
+        let json = serde_json::to_string(&t).unwrap();
+        let mut loaded: Topology = serde_json::from_str(&json).unwrap();
+        loaded.after_load();
+        run_for(&mut loaded, 3_000);
+        let out = ping_ok(&mut loaded, pc10, "192.168.20.11");
+        assert!(out.contains("Received = 3") || out.contains("Received = 4"), "{out}");
+    }
+
+    fn hsrp_state(t: &Topology, sw: DeviceId, vlan: u16) -> String {
+        let s = switch(t, sw);
+        let engine = s.l3.as_ref().unwrap();
+        let name = format!("Vlan{vlan}");
+        engine.rt.hsrp.iter().find(|((i, _), _)| *i == name).map(|(_, r)| r.state.label().to_string()).unwrap_or("Init".into())
+    }
+
+    #[test]
+    fn hsrp_lab_shares_load_fails_over_and_preempts() {
+        let mut t = crate::lab::l3_hsrp_lab();
+        run_for(&mut t, 15_000);
+        let (d1, d2, pc10) = (device_id(&t, "DSW1"), device_id(&t, "DSW2"), device_id(&t, "PC10"));
+        assert_eq!(hsrp_state(&t, d1, 10), "Active");
+        assert_eq!(hsrp_state(&t, d2, 10), "Standby");
+        assert_eq!(hsrp_state(&t, d1, 20), "Standby");
+        assert_eq!(hsrp_state(&t, d2, 20), "Active");
+        assert!(packets(&mut t).iter().any(|p| p.kind == PacketKind::Hsrp));
+
+        // The first echoes are lost while the PC, DSW1 and PC20 resolve ARP.
+        let out = ping_ok(&mut t, pc10, "192.168.20.11");
+        assert!(out.contains("Received = 2") || out.contains("Received = 3"), "{out}");
+        let out = ping_ok(&mut t, pc10, "192.168.10.1");
+        assert!(out.contains("Lost = 0"), "{out}");
+        t.console_input(pc10, "arp -a");
+        assert!(log(&t, pc10).contains("0000.0c07.ac0a") || log(&t, pc10).contains("00-00-0c-07-ac-0a"), "{}", log(&t, pc10));
+
+        type_lines(&mut t, d1, &["show standby brief", "show running-config"]);
+        let out = log(&t, d1);
+        assert!(out.contains("Vl10        10   110 P Active  local           192.168.10.3    192.168.10.1"), "{out}");
+        assert!(out.contains(" standby 10 ip 192.168.10.1\n standby 10 priority 110\n standby 10 preempt"), "{out}");
+
+        // DSW1 loses VLAN 10: DSW2 takes over after the hold time.
+        type_lines(&mut t, d1, &["conf t", "interface vlan 10", "shutdown", "end"]);
+        run_for(&mut t, 14_000);
+        assert_eq!(hsrp_state(&t, d2, 10), "Active");
+        assert!(log(&t, d2).contains("Vlan10 Grp 10 state Standby -> Active"));
+        let out = ping_ok(&mut t, pc10, "192.168.20.11");
+        assert!(out.contains("Lost = 0"), "{out}");
+
+        // Back up: preempt makes DSW1 active again.
+        type_lines(&mut t, d1, &["conf t", "interface vlan 10", "no shutdown", "end"]);
+        run_for(&mut t, 8_000);
+        assert_eq!(hsrp_state(&t, d1, 10), "Active");
+        assert_eq!(hsrp_state(&t, d2, 10), "Standby");
+        let out = ping_ok(&mut t, pc10, "192.168.20.11");
+        assert!(out.contains("Lost = 0"), "{out}");
+    }
+
+    #[test]
+    fn l3_lacp_lab_routes_over_the_bundle() {
+        let mut t = crate::lab::l3_lacp_lab();
+        run_for(&mut t, 10_000);
+        let (d1, pc1) = (device_id(&t, "DSW1"), device_id(&t, "PC1"));
+        assert_eq!(switch(&t, d1).bundled_ports(1).len(), 2);
+        let out = ping_ok(&mut t, pc1, "192.168.20.11");
+        assert!(out.contains("Received = 2") || out.contains("Received = 3") || out.contains("Received = 4"), "{out}");
+        let out = ping_ok(&mut t, pc1, "192.168.20.11");
+        assert!(out.contains("Lost = 0"), "{out}");
+
+        type_lines(&mut t, d1, &["show ip route", "conf t", "int g0/2", "shutdown", "end", "show etherchannel summary"]);
+        run_for(&mut t, 1_000);
+        let out = log(&t, d1);
+        assert!(out.contains("S    192.168.20.0/24 [1/0] via 10.0.99.2"), "{out}");
+        assert!(out.contains("Gi0/1(P) Gi0/2(D)"), "{out}");
+        let out = ping_ok(&mut t, pc1, "192.168.20.11");
+        assert!(out.contains("Lost = 0"), "{out}");
     }
 }

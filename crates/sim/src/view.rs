@@ -34,6 +34,20 @@ pub struct DeviceView {
     pub dhcp: bool,
     /// PCs using DHCP: "requesting", "bound", "failed" or "released".
     pub dhcp_status: Option<String>,
+    /// Layer 3 switches: SVIs (`interface vlan N`).
+    pub svis: Vec<SviView>,
+}
+
+#[derive(Serialize)]
+pub struct SviView {
+    pub name: String,
+    pub vlan: u16,
+    pub ip: Option<String>,
+    pub prefix: Option<u8>,
+    pub admin_up: bool,
+    pub oper_up: bool,
+    /// HSRP groups, e.g. "그룹 10 Active · 가상 IP 192.168.10.1".
+    pub hsrp: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -98,6 +112,10 @@ impl Topology {
                     _ => None,
                 },
                 dhcp: matches!(&d.node, Node::Pc(pc) if pc.dhcp),
+                svis: match &d.node {
+                    Node::Switch(s) => s.l3.as_ref().map(|e| svi_views(e)).unwrap_or_default(),
+                    _ => Vec::new(),
+                },
                 dhcp_status: match &d.node {
                     Node::Pc(pc) if pc.dhcp => pc.dhcp_status().map(str::to_string),
                     _ => None,
@@ -155,9 +173,38 @@ impl Topology {
     }
 }
 
+fn svi_views(engine: &crate::router::Router) -> Vec<SviView> {
+    engine
+        .interfaces
+        .iter()
+        .map(|i| SviView {
+            name: i.name.clone(),
+            vlan: i.dot1q.unwrap_or(0),
+            ip: i.addr.map(|a| a.ip.to_string()),
+            prefix: i.addr.map(|a| a.prefix_len()),
+            admin_up: i.admin_up,
+            oper_up: i.oper_up,
+            hsrp: engine
+                .hsrp
+                .iter()
+                .filter(|g| g.iface == i.name)
+                .map(|g| {
+                    let state = engine.rt.hsrp.get(&(g.iface.clone(), g.group)).map(|r| r.state.label()).unwrap_or("Init");
+                    let vip = g.virtual_ip.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
+                    format!("그룹 {} {state} · 가상 IP {vip} · 우선순위 {}", g.group, g.priority)
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 fn switchport_label(sp: &SwitchPort) -> String {
-    match sp.mode {
+    let mode = match sp.mode {
         PortMode::Access => format!("access {}", sp.access_vlan),
         PortMode::Trunk => "trunk".to_string(),
+    };
+    match sp.channel {
+        Some(c) => format!("{mode} · Po{}", c.group),
+        None => mode,
     }
 }

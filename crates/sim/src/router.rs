@@ -93,6 +93,8 @@ pub struct RouterRuntime {
     pub arp: BTreeMap<Ipv4Addr, ArpEntry>,
     pub ping: Option<PingJob>,
     pub next_ping_id: u16,
+    /// HSRP state per (interface name, group).
+    pub hsrp: BTreeMap<(String, u8), crate::hsrp::HsrpRuntime>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -105,8 +107,19 @@ pub struct Router {
     pub static_routes: Vec<StaticRoute>,
     #[serde(default, skip_serializing_if = "DhcpServer::is_empty")]
     pub dhcp: DhcpServer,
+    /// `standby ...` groups (see `hsrp.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hsrp: Vec<crate::hsrp::HsrpGroup>,
+    /// Forwards packets between interfaces. Always on for a router; a
+    /// layer 3 switch needs `ip routing`.
+    #[serde(default = "yes")]
+    pub ip_routing: bool,
     #[serde(skip)]
     pub rt: RouterRuntime,
+}
+
+fn yes() -> bool {
+    true
 }
 
 enum SendOutcome {
@@ -122,6 +135,23 @@ impl Router {
             interfaces: make_ports("GigabitEthernet0/", 0..ROUTER_PORT_COUNT, false, &mut next_mac),
             static_routes: Vec::new(),
             dhcp: DhcpServer::default(),
+            hsrp: Vec::new(),
+            ip_routing: true,
+            rt: RouterRuntime::default(),
+        }
+    }
+
+    /// The routing part of a layer 3 switch: no ports of its own, its
+    /// interfaces are the switch's SVIs (`Vlan10`), and it only routes
+    /// after `ip routing`.
+    pub fn engine() -> Self {
+        Router {
+            shell: IosShell::new("Switch"),
+            interfaces: Vec::new(),
+            static_routes: Vec::new(),
+            dhcp: DhcpServer::default(),
+            hsrp: Vec::new(),
+            ip_routing: false,
             rt: RouterRuntime::default(),
         }
     }
@@ -130,6 +160,7 @@ impl Router {
         self.interfaces
             .iter()
             .any(|i| i.oper_up && i.addr.is_some_and(|a| a.ip == ip))
+            || self.hsrp_owns(ip)
     }
 
     /// Forgets ARP entries learned on a port and its subinterfaces.
@@ -310,13 +341,13 @@ impl Router {
         };
         let Some(iface) = iface else { return actions };
         let ifc = &self.interfaces[iface];
-        if !ifc.oper_up || (frame.dst != ifc.mac && !frame.dst.is_broadcast()) {
+        if !ifc.oper_up || (frame.dst != ifc.mac && !frame.dst.is_broadcast() && !self.hsrp_accepts(iface, frame.dst)) {
             return actions;
         }
         match frame.payload {
             FramePayload::Arp(arp) => self.handle_arp(iface, arp, now, &mut actions),
             FramePayload::Ipv4(pkt) => self.handle_ipv4(iface, pkt, now, &mut actions),
-            FramePayload::Bpdu(_) => {}
+            FramePayload::Bpdu(_) | FramePayload::Lacp(_) => {}
         }
         actions
     }
@@ -326,7 +357,9 @@ impl Router {
         if !own.contains(arp.sender_ip) {
             return;
         }
-        let for_us = arp.target_ip == own.ip;
+        // An active HSRP router also answers for the virtual IP, with the virtual MAC.
+        let virtual_mac = self.hsrp_arp_mac(iface, arp.target_ip);
+        let for_us = arp.target_ip == own.ip || virtual_mac.is_some();
         // RFC 826: refresh an existing entry, or learn when the request is for us.
         if for_us || self.rt.arp.contains_key(&arp.sender_ip) {
             self.rt.arp.insert(
@@ -335,7 +368,7 @@ impl Router {
             );
         }
         if for_us && arp.op == ArpOp::Request {
-            let mac = self.interfaces[iface].mac;
+            let mac = virtual_mac.unwrap_or(self.interfaces[iface].mac);
             actions.push(Action::Send {
                 iface,
                 frame: Frame::new(
@@ -344,7 +377,7 @@ impl Router {
                     FramePayload::Arp(ArpPacket {
                         op: ArpOp::Reply,
                         sender_mac: mac,
-                        sender_ip: own.ip,
+                        sender_ip: arp.target_ip,
                         target_mac: arp.sender_mac,
                         target_ip: arp.sender_ip,
                     }),
@@ -354,11 +387,20 @@ impl Router {
     }
 
     fn handle_ipv4(&mut self, iface: usize, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
+        if pkt.dst == ALL_ROUTERS_IP {
+            if let IpPayload::Udp(UdpDatagram { dst_port: HSRP_PORT, data: UdpData::Hsrp(msg), .. }) = &pkt.payload {
+                self.hsrp_receive(iface, pkt.src, msg, now, actions);
+            }
+            return;
+        }
         if self.owns_ip(pkt.dst) || pkt.dst == Ipv4Addr::BROADCAST {
             self.deliver_local(iface, pkt, now, actions);
             return;
         }
-        // Not for us: forward it.
+        // Not for us: forward it (a layer 3 switch only with `ip routing`).
+        if !self.ip_routing {
+            return;
+        }
         if pkt.ttl <= 1 {
             self.send_icmp_error(&pkt, IcmpType::TimeExceeded, actions);
             return;
@@ -490,8 +532,10 @@ impl Router {
 
     pub fn on_timer(&mut self, timer: Timer, now: u64) -> Vec<Action> {
         let mut actions = Vec::new();
-        if let Timer::PingStep { generation } = timer {
-            self.ping_step(generation, now, &mut actions);
+        match timer {
+            Timer::PingStep { generation } => self.ping_step(generation, now, &mut actions),
+            Timer::HsrpTick => self.hsrp_tick(now, &mut actions),
+            _ => {}
         }
         actions
     }

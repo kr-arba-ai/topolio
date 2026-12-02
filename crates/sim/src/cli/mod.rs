@@ -35,6 +35,10 @@ pub enum CliMode {
     VlanConfig(u16),
     /// `ip dhcp pool NAME` on a router (index into the pools).
     DhcpConfig(usize),
+    /// `interface vlan 10` on a layer 3 switch (an SVI).
+    SviConfig(u16),
+    /// `interface port-channel 1` on a switch.
+    PortChannelConfig(u16),
 }
 
 /// Which command set a device understands.
@@ -42,6 +46,7 @@ pub enum CliMode {
 pub enum Platform {
     Router,
     Switch,
+    L3Switch,
 }
 
 /// The parts of an IOS device the command line itself owns. Saved inline
@@ -72,7 +77,8 @@ impl IosShell {
 
 /// Implemented by every device with an IOS command line.
 pub trait IosDevice {
-    const PLATFORM: Platform;
+    /// Which command set the device understands.
+    fn platform(&self) -> Platform;
     /// Hostname restored by `no hostname`.
     const DEFAULT_HOSTNAME: &'static str;
 
@@ -95,6 +101,9 @@ pub trait IosDevice {
     /// Lines of `show running-config` after the interfaces.
     fn config_global_lines(&self, out: &mut String);
 
+    /// Interface blocks that are not ports (`Port-channel1`, `Vlan10`).
+    fn config_extra_interfaces(&self, _out: &mut String) {}
+
     fn show_version(&self) -> String;
 
     /// A port was shut down or re-enabled.
@@ -103,6 +112,13 @@ pub trait IosDevice {
     /// Sub-modes reached from global configuration
     /// (`config-if`, `config-subif`, `config-vlan`, `dhcp-config`).
     fn is_submode(mode: CliMode) -> bool {
-        matches!(mode, CliMode::InterfaceConfig(_) | CliMode::VlanConfig(_) | CliMode::DhcpConfig(_))
+        matches!(
+            mode,
+            CliMode::InterfaceConfig(_)
+                | CliMode::VlanConfig(_)
+                | CliMode::DhcpConfig(_)
+                | CliMode::SviConfig(_)
+                | CliMode::PortChannelConfig(_)
+        )
     }
 }

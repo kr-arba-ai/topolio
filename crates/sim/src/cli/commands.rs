@@ -13,7 +13,9 @@ pub fn prompt<D: IosDevice>(dev: &D) -> String {
         CliMode::PrivExec => format!("{h}#"),
         CliMode::GlobalConfig => format!("{h}(config)#"),
         CliMode::InterfaceConfig(i) if dev.ports()[i].is_subinterface() => format!("{h}(config-subif)#"),
-        CliMode::InterfaceConfig(_) => format!("{h}(config-if)#"),
+        CliMode::InterfaceConfig(_) | CliMode::SviConfig(_) | CliMode::PortChannelConfig(_) => {
+            format!("{h}(config-if)#")
+        }
         CliMode::VlanConfig(_) => format!("{h}(config-vlan)#"),
         CliMode::DhcpConfig(_) => format!("{h}(dhcp-config)#"),
     }
@@ -43,17 +45,17 @@ pub fn console_input<D: IosDevice>(dev: &mut D, line: &str, now: u64) -> Console
 
 /// Tab completion; `None` when nothing unique matches.
 pub fn console_complete<D: IosDevice>(dev: &D, line: &str) -> Option<String> {
-    let specs = parser::specs_for(D::PLATFORM, dev.shell().mode);
+    let specs = parser::specs_for(dev.platform(), dev.shell().mode);
     parser::complete(&specs, line, dev.ports())
 }
 
 fn parse_in_mode<D: IosDevice>(dev: &D, mode: CliMode, tokens: &[Token], line: &str) -> Result<Parsed, ParseError> {
-    let specs = parser::specs_for(D::PLATFORM, mode);
+    let specs = parser::specs_for(dev.platform(), mode);
     parser::parse(&specs, tokens, line, dev.ports())
 }
 
 fn help_text<D: IosDevice>(dev: &D, input: &str) -> String {
-    let specs = parser::specs_for(D::PLATFORM, dev.shell().mode);
+    let specs = parser::specs_for(dev.platform(), dev.shell().mode);
     match parser::help(&specs, input, dev.ports()) {
         Ok(entries) => {
             let width = entries.iter().map(|e| e.0.len()).max().unwrap_or(0);
@@ -118,9 +120,11 @@ fn run<D: IosDevice>(dev: &mut D, parsed: Parsed, caret_base: usize, now: u64, a
                 dev.shell_mut().mode = CliMode::PrivExec;
                 say(actions, CONFIG_DONE.into());
             }
-            CliMode::InterfaceConfig(_) | CliMode::VlanConfig(_) | CliMode::DhcpConfig(_) => {
-                dev.shell_mut().mode = CliMode::GlobalConfig
-            }
+            CliMode::InterfaceConfig(_)
+            | CliMode::VlanConfig(_)
+            | CliMode::DhcpConfig(_)
+            | CliMode::SviConfig(_)
+            | CliMode::PortChannelConfig(_) => dev.shell_mut().mode = CliMode::GlobalConfig,
         },
         Cmd::Logout => logout(dev, actions),
         Cmd::End => {
@@ -177,7 +181,8 @@ fn run<D: IosDevice>(dev: &mut D, parsed: Parsed, caret_base: usize, now: u64, a
         }
 
         Cmd::Shutdown | Cmd::NoShutdown | Cmd::Description | Cmd::NoDescription => {
-            let CliMode::InterfaceConfig(i) = mode else { return };
+            // SVIs and port channels are handled by the device.
+            let CliMode::InterfaceConfig(i) = mode else { return dev.run_own(cmd, &args, now, actions) };
             let port = &mut dev.ports_mut()[i];
             match cmd {
                 Cmd::Shutdown => port.admin_up = false,

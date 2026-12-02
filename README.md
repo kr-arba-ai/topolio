@@ -107,7 +107,7 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
 ## 되는 것
 
 - 라우터 NR-1000 (GigabitEthernet0/0~0/2, 기본 shutdown)
-- 스위치 NS-2400 (FastEthernet0/1~0/24, GigabitEthernet0/1~0/2, 기본 켜짐): MAC 주소 학습(300초 에이징),
+- L2 스위치 NS-2400 (FastEthernet0/1~0/24, GigabitEthernet0/1~0/2, 기본 켜짐): MAC 주소 학습(300초 에이징),
   모르는 목적지·브로드캐스트는 플러딩, 스패닝 트리로 루프 차단(가장 낮은 브리지 주소가 루트).
   CLI: `show mac address-table`, `clear mac address-table dynamic`, `show spanning-tree`, `hostname`,
   `interface`, `shutdown`, `description`, `show running-config`, `write memory` 등
@@ -126,6 +126,19 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
   MAC 테이블은 VLAN별이고 프레임은 자기 VLAN 밖으로 나가지 않습니다. 트렁크는 802.1Q 태그(네이티브 VLAN 제외)
 - 스패닝 트리: `spanning-tree mode pvst|rapid-pvst`. 트리 자체는 VLAN 공통으로 한 번 계산하고, `show spanning-tree`는
   VLAN별로 보여 줍니다. 지정 포트가 2초마다 BPDU(STP/RSTP)를 보내서 이벤트 목록에 신호로 보입니다
+- EtherChannel / LACP (L2·L3 스위치): `channel-group N mode active|passive|on`, `interface port-channel N`
+  (여기서 한 switchport 설정은 멤버 포트 모두에 적용), `no channel-group`, `show etherchannel summary`,
+  `show lacp neighbor`. LACPDU가 3초마다 오가고(이벤트 목록 LACP), 한쪽이라도 active이고 상대가 응답하면 묶입니다.
+  passive끼리는 안 묶이고(I) 각자 일반 포트로 동작합니다. 묶인 포트는 스패닝 트리와 MAC 테이블에서 `Po1` 하나로 보이고,
+  프레임은 MAC 해시로 멤버 하나를 골라 나갑니다. 멤버 하나가 끊겨도 나머지로 계속 통신합니다
+- L3 스위치 NS-3600: L2 스위치 기능 전부 + `ip routing`, SVI(`interface vlan N` → `ip address`, `shutdown`),
+  `ip route ... 다음홉`, DHCP 서버(라우터와 같은 명령), `ping`, `show ip route`, `show ip interface brief`, `show arp`.
+  SVI는 VLAN이 있고 그 VLAN의 포워딩 포트가 하나 이상일 때 up. `no ip routing`이면 SVI 자기 주소만 응답하고 VLAN 간 전달은 안 합니다.
+  안쪽에 포트 없는 라우터 엔진을 두고 SVI를 그 인터페이스로 써서 라우터와 같은 코드로 동작합니다. (routed port `no switchport`는 아직 없음)
+- HSRP v1 (라우터 인터페이스·서브인터페이스, L3 스위치 SVI): `standby N ip 가상IP`, `standby N priority P`, `standby N preempt`,
+  `no standby N [preempt]`, `show standby [brief]`. Hello 3초 / Hold 10초, Speak → Standby/Active 선출(우선순위, 같으면 IP 큰 쪽),
+  Active가 가상 MAC `0000.0c07.acNN`으로 ARP에 답하고 Hello를 보냅니다. Active가 10초 동안 안 보이면 Standby가 넘겨받고,
+  preempt면 우선순위 높은 쪽이 돌아오자마자 Coup로 되찾습니다. 상태가 바뀌면 `%HSRP-6-STATECHANGE` 메시지
 - 라우터 서브인터페이스(router-on-a-stick): `interface g0/0.10`, `encapsulation dot1Q 10`, `ip address ...`
 - DHCP 서버(라우터): `ip dhcp excluded-address A [B]`, `ip dhcp pool NAME` → `network`, `default-router`,
   `dns-server`, `show ip dhcp binding`. 서브인터페이스까지 라우터가 붙은 모든 서브넷에 주소를 나눠 줍니다(릴레이 없음, 임대 무기한)
@@ -136,11 +149,17 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
 - 실습 토폴로지(`crates/sim/src/lab.rs`):
   - `cargo run -p netsim-sim --example vlan_lab -- 저장할경로.json`: VLAN 10/20/30 PC 3대 - 스위치 - 라우터(router-on-a-stick, DHCP)
   - `cargo run -p netsim-sim --example rstp_lab -- 저장할경로.json`: 스위치 3대 삼각형 루프 + PC 2대(RSTP)
+  - `cargo run -p netsim-server --example install_labs -- data user1`: 아래 4개 실습을 user1 작업공간으로 설치(서버를 끄고 실행,
+    다시 실행하면 토폴로지만 새로 쓰고 이전 파일은 `default.json.bak`). 각 실습 캔버스 메모에 테스트 방법이 있습니다
+    - `wlab-l2-lacp` L2 LACP 실습: L2 스위치 2대를 Gi0/1·Gi0/2 LACP(active/passive) 트렁크로 묶음
+    - `wlab-l3-svi` L3 스위치 SVI 실습: L3 스위치 SVI 3개로 VLAN 간 라우팅, L2 스위치 트렁크, L3 스위치 DHCP
+    - `wlab-l3-hsrp` L3 스위치 HSRP 실습: L3 스위치 2대 HSRP(VLAN별 Active 나눔), 장애 전환과 preempt
+    - `wlab-l3-lacp` L3 스위치 LACP 실습: L3 스위치 2대 Port-channel(LACP) 트렁크 + VLAN 99 SVI 정적 경로
 - 되돌리기/다시 실행: Ctrl+Z / Ctrl+Y(또는 Ctrl+Shift+Z), 상단 버튼. 장치 추가·이동·삭제, 케이블 연결·삭제가 대상이고
   (CLI 설정은 제외), 되돌리면 링크 상태와 스패닝 트리도 다시 계산됩니다. 서버에 있어서 같은 토폴로지를 연 사람이 함께 씁니다
 - 캔버스: 빈 곳을 끌거나 휠 버튼으로 끌면 화면 이동, 마우스 휠로 확대/축소(25~300%), 오른쪽 아래에서 100%/화면 맞춤
 - 라우터의 첫 ping은 ARP 때문에 `.!!!!`, 이후 `!!!!!`. PC는 ARP 동안 패킷을 잡아 두므로 첫 ping도 성공합니다
-- 패킷 이벤트 목록(브라우저에 누적, 최대 5000개), 종류별 필터, 애니메이션 on/off, 클릭하면 계층별 상세
+- 패킷 이벤트 목록(브라우저에 누적, 최대 5000개), 종류별 필터(ARP·ICMP·DHCP·STP·LACP·HSRP 버튼은 항상 보임), 애니메이션 on/off, 클릭하면 계층별 상세
 - 저장: 저장 버튼 / Ctrl+S, 변경 후 5초 뒤 자동 저장. 서버를 재시작해도 장치·케이블·CLI 설정이 그대로 복원됩니다
   (ARP 테이블, 콘솔 기록, CLI 모드처럼 실제 장비 재부팅 시 사라지는 것은 저장하지 않습니다)
 - 보기 설정(상단 톱니바퀴): 노드 크기, 격자에 맞추기(캔버스 도구 버튼 / 단축키 G), 격자 간격, 포트 이름, 패킷 애니메이션.

@@ -13,6 +13,10 @@ pub enum PacketKind {
     Dhcp,
     /// Spanning tree BPDUs (classic STP and RSTP).
     Stp,
+    /// Link aggregation (EtherChannel) negotiation.
+    Lacp,
+    /// Hot Standby Router Protocol hellos.
+    Hsrp,
 }
 
 /// One protocol layer of a packet, shown in the client's detail pane.

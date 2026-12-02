@@ -1,4 +1,17 @@
-//! Layer 2 switch: VLANs, MAC learning and spanning tree.
+//! Switches: VLANs, MAC learning, spanning tree and EtherChannel (LACP).
+//! A layer 3 switch is the same switch plus a routing engine whose
+//! interfaces are the SVIs (`interface vlan 10`).
+//!
+//! * EtherChannel: ports with `channel-group N mode active|passive|on`
+//!   bundle into `Port-channel N`. With LACP the ports bundle once a
+//!   partner answers (at least one side active) and all bundled ports lead
+//!   to the same partner switch. A bundle is one logical port: spanning
+//!   tree and MAC learning see it once, and each frame leaves through one
+//!   member picked by a MAC address hash.
+//! * Layer 3: the SVI of a VLAN is an internal port in that VLAN. Frames
+//!   to the switch's own MAC (or to an HSRP virtual MAC it is active for)
+//!   go to the routing engine, broadcasts go there as well as out of the
+//!   VLAN's ports, and what the engine sends is switched into the VLAN.
 //!
 //! * Each port is an access port (one VLAN, untagged frames) or a trunk
 //!   (every VLAN, 802.1Q tagged except the native VLAN).
@@ -13,12 +26,19 @@
 use crate::addr::MacAddr;
 use crate::cli::IosShell;
 use crate::device::{Action, Timer};
-use crate::interface::{make_ports, Interface};
-use crate::packet::{Bpdu, BpduRole, Frame, FramePayload};
+use crate::interface::{make_ports, Interface, LinkReport};
+use crate::packet::{Bpdu, BpduRole, Frame, FramePayload, LacpActor, LacpPdu};
+use crate::router::Router;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const SWITCH_MODEL: &str = "NS-2400";
+pub const L3_SWITCH_MODEL: &str = "NS-3600";
+/// LACP data units are sent this often (simulated "fast" rate is 1 s,
+/// "slow" 30 s; this sits in between so the packet list stays readable).
+pub const LACP_PERIOD_MS: u64 = 3000;
+/// A partner not heard for this long is dropped from the bundle.
+pub const LACP_TIMEOUT_MS: u64 = 3 * LACP_PERIOD_MS;
 pub const FAST_PORT_COUNT: usize = 24;
 pub const GIGABIT_PORT_COUNT: usize = 2;
 /// Entries not refreshed for this long are forgotten (IOS default: 300 s).
@@ -42,18 +62,70 @@ pub enum PortMode {
     Trunk,
 }
 
+/// `channel-group N mode ...`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelMode {
+    /// Bundle without negotiating.
+    On,
+    /// LACP, starts the negotiation.
+    Active,
+    /// LACP, only answers.
+    Passive,
+}
+
+impl ChannelMode {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            ChannelMode::On => "on",
+            ChannelMode::Active => "active",
+            ChannelMode::Passive => "passive",
+        }
+    }
+
+    pub fn is_lacp(self) -> bool {
+        self != ChannelMode::On
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelGroup {
+    pub group: u16,
+    pub mode: ChannelMode,
+}
+
 /// `switchport ...` settings of one port.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwitchPort {
     pub mode: PortMode,
     pub access_vlan: u16,
     pub native_vlan: u16,
+    /// EtherChannel membership.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ChannelGroup>,
 }
 
 impl Default for SwitchPort {
     fn default() -> Self {
-        SwitchPort { mode: PortMode::Access, access_vlan: DEFAULT_VLAN, native_vlan: DEFAULT_VLAN }
+        SwitchPort { mode: PortMode::Access, access_vlan: DEFAULT_VLAN, native_vlan: DEFAULT_VLAN, channel: None }
     }
+}
+
+/// `interface Port-channel N`: its switchport settings are copied to
+/// every member port.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortChannel {
+    pub id: u16,
+    pub switchport: SwitchPort,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// What a port last heard from its LACP partner.
+#[derive(Clone, Copy, Debug)]
+pub struct LacpPartner {
+    pub actor: LacpActor,
+    pub heard_at: u64,
 }
 
 impl SwitchPort {
@@ -130,6 +202,10 @@ pub struct SwitchRuntime {
     pub forward_at: BTreeMap<usize, u64>,
     /// No MAC learning before this time (a topology change is going on).
     pub learn_after_ms: u64,
+    /// LACP partner heard on each port.
+    pub lacp: BTreeMap<usize, LacpPartner>,
+    /// Channel group each port is bundled in (empty until computed).
+    pub bundle: Vec<Option<u16>>,
 }
 
 /// Spanning tree state of one port, as `show spanning-tree` names it.
@@ -157,6 +233,12 @@ pub struct Switch {
     pub vlans: BTreeMap<u16, String>,
     #[serde(default)]
     pub stp_mode: StpMode,
+    /// EtherChannel interfaces (`interface Port-channel N`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub port_channels: Vec<PortChannel>,
+    /// Layer 3 switch: SVIs, routing table, ARP, HSRP, DHCP server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l3: Option<Box<Router>>,
     #[serde(skip)]
     pub rt: SwitchRuntime,
 }
@@ -198,8 +280,21 @@ impl Switch {
             switchports,
             vlans: default_vlans(),
             stp_mode: StpMode::default(),
+            port_channels: Vec::new(),
+            l3: None,
             rt: SwitchRuntime::default(),
         }
+    }
+
+    /// A layer 3 switch: the same ports plus a routing engine.
+    pub fn new_layer3(next_mac: impl FnMut() -> MacAddr) -> Self {
+        let mut switch = Switch::new(next_mac);
+        switch.l3 = Some(Box::new(Router::engine()));
+        switch
+    }
+
+    pub fn is_layer3(&self) -> bool {
+        self.l3.is_some()
     }
 
     /// Fills in settings missing from topologies saved before VLANs existed.
@@ -208,13 +303,353 @@ impl Switch {
         self.vlans.entry(DEFAULT_VLAN).or_insert_with(|| "default".into());
     }
 
-    /// Path cost of a port for spanning tree (802.1D short costs).
+    /// Path cost of a port for spanning tree (802.1D short costs). A
+    /// bundle of several links costs less than one link.
     pub fn port_cost(&self, port: usize) -> u32 {
-        if self.interfaces[port].is_gigabit() {
-            4
-        } else {
-            19
+        let members = self.bundle_of(port).map(|g| self.bundled_ports(g).len()).unwrap_or(1);
+        match (self.interfaces[port].is_gigabit(), members > 1) {
+            (true, false) => 4,
+            (true, true) => 3,
+            (false, false) => 19,
+            (false, true) => 12,
         }
+    }
+
+    // ----- EtherChannel --------------------------------------------------
+
+    /// Channel group a port is currently bundled in.
+    pub fn bundle_of(&self, port: usize) -> Option<u16> {
+        self.rt.bundle.get(port).copied().flatten()
+    }
+
+    pub fn bundled_ports(&self, group: u16) -> Vec<usize> {
+        (0..self.interfaces.len()).filter(|&p| self.bundle_of(p) == Some(group)).collect()
+    }
+
+    /// Ports configured with `channel-group <group>`.
+    pub fn channel_members(&self, group: u16) -> Vec<usize> {
+        (0..self.interfaces.len())
+            .filter(|&p| self.switchports[p].channel.is_some_and(|c| c.group == group))
+            .collect()
+    }
+
+    /// The port that stands for a whole bundle (its lowest member); any
+    /// other port stands for itself. MAC learning and spanning tree work
+    /// on these logical ports.
+    pub fn logical(&self, port: usize) -> usize {
+        match self.bundle_of(port) {
+            Some(g) => self.bundled_ports(g).first().copied().unwrap_or(port),
+            None => port,
+        }
+    }
+
+    /// Name for tables: `Po1` for a bundle, else the port's short name.
+    pub fn logical_name(&self, port: usize) -> String {
+        match self.bundle_of(port) {
+            Some(g) => format!("Po{g}"),
+            None => self.interfaces[port].table_name(),
+        }
+    }
+
+    pub fn port_channel(&self, id: u16) -> Option<&PortChannel> {
+        self.port_channels.iter().find(|p| p.id == id)
+    }
+
+    /// Finds or creates `Port-channel <id>`; a new one takes `template`'s
+    /// switchport settings.
+    pub fn port_channel_mut(&mut self, id: u16, template: &SwitchPort) -> &mut PortChannel {
+        if self.port_channel(id).is_none() {
+            let switchport = SwitchPort { channel: None, ..template.clone() };
+            self.port_channels.push(PortChannel { id, switchport, description: None });
+            self.port_channels.sort_by_key(|p| p.id);
+        }
+        let pos = self.port_channels.iter().position(|p| p.id == id).unwrap_or(0);
+        &mut self.port_channels[pos]
+    }
+
+    /// Changes the switchport settings of a port channel and all its members.
+    pub fn set_channel_switchport(&mut self, id: u16, change: impl Fn(&mut SwitchPort)) {
+        if let Some(pos) = self.port_channels.iter().position(|p| p.id == id) {
+            change(&mut self.port_channels[pos].switchport);
+        }
+        for port in self.channel_members(id) {
+            change(&mut self.switchports[port]);
+            self.forget_port(port);
+        }
+    }
+
+    /// Works out which ports are bundled. Returns true when that changed
+    /// (spanning tree must then be recomputed). Called before every
+    /// spanning tree run and whenever LACP hears something new.
+    pub fn recompute_bundles(&mut self, now: u64) -> bool {
+        let n = self.interfaces.len();
+        let mut bundle = vec![None; n];
+        let groups: BTreeSet<u16> = self.switchports.iter().filter_map(|sp| sp.channel.map(|c| c.group)).collect();
+        for g in groups {
+            let members: Vec<usize> =
+                self.channel_members(g).into_iter().filter(|&p| self.interfaces[p].oper_up).collect();
+            let Some(&first) = members.first() else { continue };
+            let mode = self.switchports[first].channel.map(|c| c.mode).unwrap_or(ChannelMode::On);
+            if !mode.is_lacp() {
+                for p in members {
+                    bundle[p] = Some(g);
+                }
+                continue;
+            }
+            // LACP: a port bundles once its partner talks to it and one of
+            // the two sides is active; all of them must lead to one partner.
+            let eligible: Vec<(usize, LacpActor)> = members
+                .iter()
+                .filter_map(|&p| {
+                    let partner = self.rt.lacp.get(&p)?;
+                    let mine = self.switchports[p].channel?.mode;
+                    let fresh = now.saturating_sub(partner.heard_at) < LACP_TIMEOUT_MS;
+                    (fresh && (mine == ChannelMode::Active || partner.actor.active)).then_some((p, partner.actor))
+                })
+                .collect();
+            let Some(&(_, chosen)) = eligible.first() else { continue };
+            for (p, actor) in eligible {
+                if actor.system == chosen.system && actor.key == chosen.key {
+                    bundle[p] = Some(g);
+                }
+            }
+        }
+        if bundle == self.rt.bundle {
+            return false;
+        }
+        self.rt.bundle = bundle;
+        self.rt.mac_table.clear();
+        true
+    }
+
+    /// A port lost its link: forget what was learned through it.
+    pub fn port_down(&mut self, port: usize) {
+        self.forget_port(port);
+        self.rt.lacp.remove(&port);
+    }
+
+    fn lacp_pdu(&self, port: usize) -> Option<Frame> {
+        let channel = self.switchports[port].channel.filter(|c| c.mode.is_lacp())?;
+        let actor = LacpActor {
+            system: self.bridge_mac,
+            key: channel.group,
+            port: port as u16 + 1,
+            active: channel.mode == ChannelMode::Active,
+            in_sync: self.bundle_of(port).is_some(),
+        };
+        let partner = self.rt.lacp.get(&port).map(|p| p.actor);
+        Some(Frame::new(
+            self.interfaces[port].mac,
+            MacAddr::SLOW_PROTOCOLS,
+            FramePayload::Lacp(LacpPdu { actor, partner }),
+        ))
+    }
+
+    fn handle_lacp(&mut self, port: usize, pdu: LacpPdu, now: u64) -> Vec<Action> {
+        let mut actions = Vec::new();
+        // A port without LACP configured ignores the data units.
+        if !self.switchports[port].channel.is_some_and(|c| c.mode.is_lacp()) {
+            return actions;
+        }
+        let first_contact = !self.rt.lacp.contains_key(&port);
+        let was_bundled = self.bundle_of(port).is_some();
+        self.rt.lacp.insert(port, LacpPartner { actor: pdu.actor, heard_at: now });
+        if self.recompute_bundles(now) {
+            actions.push(Action::ConfigChanged);
+        }
+        // Answer at once when something changed, so both sides agree fast.
+        if first_contact || was_bundled != self.bundle_of(port).is_some() || pdu.partner.is_none_or(|p| !p.in_sync && was_bundled) {
+            if let Some(frame) = self.lacp_pdu(port) {
+                actions.push(Action::Send { iface: port, frame });
+            }
+        }
+        actions
+    }
+
+    fn lacp_tick(&mut self, now: u64, actions: &mut Vec<Action>) {
+        actions.push(Action::Schedule { delay_ms: LACP_PERIOD_MS, timer: Timer::LacpTick });
+        self.rt.lacp.retain(|_, p| now.saturating_sub(p.heard_at) < LACP_TIMEOUT_MS);
+        if self.recompute_bundles(now) {
+            actions.push(Action::ConfigChanged);
+        }
+        for port in 0..self.interfaces.len() {
+            let Some(channel) = self.switchports[port].channel else { continue };
+            // Passive ports only talk once they have heard a partner.
+            let talks = channel.mode == ChannelMode::Active
+                || (channel.mode == ChannelMode::Passive && self.rt.lacp.contains_key(&port));
+            if talks && self.interfaces[port].oper_up {
+                if let Some(frame) = self.lacp_pdu(port) {
+                    actions.push(Action::Send { iface: port, frame });
+                }
+            }
+        }
+    }
+
+    /// The member port a frame leaves a bundle by (MAC address hash).
+    fn pick_member(&self, logical: usize, frame: &Frame) -> usize {
+        let Some(g) = self.bundle_of(logical) else { return logical };
+        let members: Vec<usize> =
+            self.bundled_ports(g).into_iter().filter(|&p| self.interfaces[p].forwarding()).collect();
+        if members.is_empty() {
+            return logical;
+        }
+        let hash = (frame.src.0[5] ^ frame.dst.0[5]) as usize;
+        members[hash % members.len()]
+    }
+
+    /// Logical ports a frame of `vlan` may leave by.
+    fn flood_ports(&self, vlan: u16, except: Option<usize>) -> Vec<usize> {
+        (0..self.interfaces.len())
+            .filter(|&i| self.logical(i) == i && Some(i) != except)
+            .filter(|&i| self.interfaces[i].forwarding() && self.switchports[i].carries(vlan))
+            .collect()
+    }
+
+    /// Sends a frame to a list of logical ports, tagging it per port.
+    fn send_out(&self, frame: &Frame, vlan: u16, logical_ports: Vec<usize>, actions: &mut Vec<Action>) {
+        for out in logical_ports {
+            let port = self.pick_member(out, frame);
+            let mut copy = frame.clone();
+            copy.vlan = self.switchports[port].egress_tag(vlan);
+            actions.push(Action::Send { iface: port, frame: copy });
+        }
+    }
+
+    // ----- layer 3 -------------------------------------------------------
+
+    /// Engine interface (SVI) of a VLAN.
+    pub fn svi(&self, vlan: u16) -> Option<usize> {
+        self.l3.as_ref()?.interfaces.iter().position(|i| i.dot1q == Some(vlan))
+    }
+
+    /// `interface vlan N`: finds or creates the SVI.
+    pub fn ensure_svi(&mut self, vlan: u16) -> usize {
+        if let Some(i) = self.svi(vlan) {
+            return i;
+        }
+        let mac = self.bridge_mac;
+        let Some(engine) = self.l3.as_mut() else { return 0 };
+        let mut ifc = Interface::new(format!("Vlan{vlan}"), mac, true);
+        ifc.dot1q = Some(vlan);
+        engine.interfaces.push(ifc);
+        engine.interfaces.sort_by_key(|i| i.dot1q);
+        engine.rt.arp.clear();
+        self.svi(vlan).unwrap_or(0)
+    }
+
+    pub fn remove_svi(&mut self, vlan: u16) -> bool {
+        let Some(i) = self.svi(vlan) else { return false };
+        let Some(engine) = self.l3.as_mut() else { return false };
+        let name = engine.interfaces.remove(i).name;
+        engine.remove_hsrp_iface(&name);
+        engine.rt.arp.clear();
+        true
+    }
+
+    /// An SVI is up while it is enabled, its VLAN exists and at least one
+    /// forwarding port carries the VLAN. Returns `%LINK` messages.
+    pub fn refresh_svis(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let ups: Vec<bool> = match &self.l3 {
+            Some(engine) => engine
+                .interfaces
+                .iter()
+                .map(|svi| {
+                    let vlan = svi.dot1q.unwrap_or(0);
+                    svi.admin_up
+                        && self.vlans.contains_key(&vlan)
+                        && (0..self.interfaces.len())
+                            .any(|p| self.interfaces[p].forwarding() && self.switchports[p].carries(vlan))
+                })
+                .collect(),
+            None => return actions,
+        };
+        let Some(engine) = self.l3.as_mut() else { return actions };
+        for (i, up) in ups.into_iter().enumerate() {
+            let svi = &mut engine.interfaces[i];
+            if svi.oper_up && !up {
+                engine.rt.arp.retain(|_, e| e.iface != i);
+            }
+            let svi = &mut engine.interfaces[i];
+            svi.oper_up = up;
+            let report = match (svi.admin_up, up) {
+                (false, _) => LinkReport::AdminDown,
+                (true, true) => LinkReport::Up,
+                (true, false) => LinkReport::Down,
+            };
+            if report != svi.reported {
+                let name = &svi.name;
+                let text = match report {
+                    LinkReport::Up => format!(
+                        "\n%LINK-5-CHANGED: Interface {name}, changed state to up\n\n%LINEPROTO-5-UPDOWN: Line protocol on Interface {name}, changed state to up\n"
+                    ),
+                    LinkReport::Down => format!("\n%LINEPROTO-5-UPDOWN: Line protocol on Interface {name}, changed state to down\n"),
+                    LinkReport::AdminDown => format!(
+                        "\n%LINK-5-CHANGED: Interface {name}, changed state to administratively down\n"
+                    ),
+                };
+                // Stay quiet for SVIs that never came up (e.g. right after loading).
+                if !(svi.reported == LinkReport::AdminDown && report == LinkReport::Down) {
+                    actions.push(Action::Console(text));
+                }
+                svi.reported = report;
+            }
+        }
+        actions
+    }
+
+    /// Turns what the routing engine wants to send on an SVI into frames
+    /// switched out of the VLAN's ports.
+    pub fn engine_out(&self, actions: Vec<Action>, now: u64) -> Vec<Action> {
+        let mut out = Vec::new();
+        for action in actions {
+            match action {
+                Action::Send { iface, frame } => {
+                    let vlan = self.l3.as_ref().and_then(|e| e.interfaces.get(iface)).and_then(|i| i.dot1q);
+                    let Some(vlan) = vlan else { continue };
+                    let known = if frame.dst.is_multicast() { None } else { self.lookup(vlan, frame.dst, now) };
+                    let ports = match known {
+                        Some(p) => vec![p],
+                        None => self.flood_ports(vlan, None),
+                    };
+                    self.send_out(&frame, vlan, ports, &mut out);
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    /// Hands a frame to the routing engine on the SVI of `vlan`.
+    fn to_engine(&mut self, vlan: u16, frame: &Frame, now: u64) -> Vec<Action> {
+        let Some(svi) = self.svi(vlan) else { return Vec::new() };
+        let Some(engine) = self.l3.as_mut() else { return Vec::new() };
+        if !engine.interfaces[svi].oper_up {
+            return Vec::new();
+        }
+        let mut copy = frame.clone();
+        copy.vlan = None;
+        let actions = engine.receive(svi, copy, now);
+        self.engine_out(actions, now)
+    }
+
+    /// True if a unicast frame is addressed to the routing engine itself.
+    fn for_engine(&self, vlan: u16, dst: MacAddr) -> bool {
+        let (Some(engine), Some(svi)) = (self.l3.as_ref(), self.svi(vlan)) else { return false };
+        dst == engine.interfaces[svi].mac || (!dst.is_multicast() && engine.hsrp_accepts(svi, dst))
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.l3.as_ref().is_some_and(|e| e.rt.ping.is_some())
+    }
+
+    /// Ctrl+C: stops a running ping.
+    pub fn interrupt(&mut self, now: u64) -> Vec<Action> {
+        let actions = match self.l3.as_mut() {
+            Some(engine) => engine.abort_ping(),
+            None => return Vec::new(),
+        };
+        self.engine_out(actions, now)
     }
 
     /// Creates a VLAN if it does not exist yet. Returns true if it was new.
@@ -236,36 +671,45 @@ impl Switch {
 
     pub fn receive(&mut self, port: usize, frame: Frame, now: u64) -> Vec<Action> {
         let mut actions = Vec::new();
-        if !self.interfaces.get(port).is_some_and(|p| p.forwarding()) {
+        if !self.interfaces.get(port).is_some_and(|p| p.oper_up) {
             return actions;
         }
-        // BPDUs are for the switch itself and are never forwarded.
-        if let FramePayload::Bpdu(_) = frame.payload {
+        match frame.payload {
+            // BPDUs are for the switch itself and are never forwarded.
+            FramePayload::Bpdu(_) => return actions,
+            // LACP runs even on ports spanning tree blocks.
+            FramePayload::Lacp(pdu) => return self.handle_lacp(port, pdu, now),
+            _ => {}
+        }
+        if !self.interfaces[port].forwarding() {
             return actions;
         }
         let Some(vlan) = self.switchports[port].ingress_vlan(frame.vlan) else { return actions };
         if !self.vlans.contains_key(&vlan) {
             return actions;
         }
+        // A bundle counts as one port.
+        let port = self.logical(port);
         // Learn (or refresh) where the sender lives.
-        if !frame.src.is_broadcast() && now >= self.rt.learn_after_ms {
+        if !frame.src.is_multicast() && frame.src != self.bridge_mac && now >= self.rt.learn_after_ms {
             self.rt.mac_table.insert((vlan, frame.src), MacEntry { port, learned_at_ms: now });
         }
 
-        let known = if frame.dst.is_broadcast() { None } else { self.lookup(vlan, frame.dst, now) };
+        if self.for_engine(vlan, frame.dst) {
+            return self.to_engine(vlan, &frame, now);
+        }
+        let known = if frame.dst.is_multicast() { None } else { self.lookup(vlan, frame.dst, now) };
         let out_ports: Vec<usize> = match known {
             // The destination is on the segment the frame came from.
             Some(out) if out == port => Vec::new(),
             Some(out) => vec![out],
-            // Unknown or broadcast: flood to every other port in the VLAN.
-            None => (0..self.interfaces.len())
-                .filter(|&i| i != port && self.interfaces[i].forwarding() && self.switchports[i].carries(vlan))
-                .collect(),
+            // Unknown, broadcast or multicast: flood to every other port in the VLAN.
+            None => self.flood_ports(vlan, Some(port)),
         };
-        for out in out_ports {
-            let mut copy = frame.clone();
-            copy.vlan = self.switchports[out].egress_tag(vlan);
-            actions.push(Action::Send { iface: out, frame: copy });
+        self.send_out(&frame, vlan, out_ports, &mut actions);
+        // The SVI is a member of the VLAN too.
+        if frame.dst.is_multicast() && self.is_layer3() {
+            actions.extend(self.to_engine(vlan, &frame, now));
         }
         actions
     }
@@ -346,6 +790,13 @@ impl Switch {
     pub fn on_timer(&mut self, timer: Timer, now: u64) -> Vec<Action> {
         let mut actions = Vec::new();
         match timer {
+            Timer::LacpTick => self.lacp_tick(now, &mut actions),
+            Timer::PingStep { .. } | Timer::HsrpTick => {
+                if let Some(engine) = self.l3.as_mut() {
+                    let out = engine.on_timer(timer, now);
+                    actions.extend(self.engine_out(out, now));
+                }
+            }
             Timer::StpHello => {
                 self.send_hellos(&mut actions);
                 actions.push(Action::Schedule { delay_ms: HELLO_MS, timer: Timer::StpHello });
@@ -371,7 +822,7 @@ impl Switch {
     fn send_hellos(&self, actions: &mut Vec<Action>) {
         let stp = &self.rt.stp;
         for (port, role) in stp.roles.iter().enumerate() {
-            if *role != Some(PortRole::Designated) || !self.interfaces[port].forwarding() {
+            if *role != Some(PortRole::Designated) || !self.interfaces[port].forwarding() || self.logical(port) != port {
                 continue;
             }
             let bpdu = Bpdu {
@@ -391,10 +842,14 @@ impl Switch {
     }
 }
 
-pub fn boot_banner() -> String {
+pub fn boot_banner(layer3: bool) -> String {
+    let (model, what) = if layer3 {
+        (L3_SWITCH_MODEL, "layer 3 switch (simulated)\nIOS-style command line: VLANs, STP/RSTP, EtherChannel, SVIs, ip routing, HSRP")
+    } else {
+        (SWITCH_MODEL, "layer 2 switch (simulated)\nIOS-style command line: VLANs, MAC learning, STP/RSTP, EtherChannel (LACP)")
+    };
     format!(
-        "NetSim {SWITCH_MODEL} switch (simulated)\n\
-         IOS-style command line: VLANs, MAC learning, spanning tree (STP/RSTP)\n\n\
+        "NetSim {model} {what}\n\n\
          {FAST_PORT_COUNT} Fast Ethernet interfaces\n\
          {GIGABIT_PORT_COUNT} Gigabit Ethernet interfaces\n\n\n\
          Press RETURN to get started!\n\n"

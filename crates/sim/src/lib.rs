@@ -14,6 +14,7 @@ pub mod cli;
 pub mod device;
 pub mod dhcp;
 pub mod events;
+pub mod hsrp;
 pub mod interface;
 pub mod lab;
 pub mod note;

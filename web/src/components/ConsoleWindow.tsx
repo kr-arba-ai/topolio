@@ -23,6 +23,10 @@ const TABS: Record<DeviceView['kind'], { tab: WindowState['tab']; label: string 
     { tab: 'cli', label: 'CLI' },
     { tab: 'interfaces', label: '인터페이스' },
   ],
+  l3_switch: [
+    { tab: 'cli', label: 'CLI' },
+    { tab: 'interfaces', label: '인터페이스' },
+  ],
   switch: [
     { tab: 'cli', label: 'CLI' },
     { tab: 'interfaces', label: '인터페이스' },
@@ -304,8 +308,9 @@ function DhcpStatus({ status }: { status: DeviceView['dhcp_status'] }) {
 }
 
 function InterfaceTable({ device }: { device: DeviceView }) {
-  const hasIp = device.kind !== 'switch';
-  const hasVlan = device.kind === 'switch' || device.interfaces.some((i) => i.vlan !== null);
+  const isSwitch = device.kind === 'switch' || device.kind === 'l3_switch';
+  const hasIp = !isSwitch;
+  const hasVlan = isSwitch || device.interfaces.some((i) => i.vlan !== null);
   const vlanOf = (i: InterfaceView) => {
     if (i.switchport) return i.switchport;
     if (i.vlan !== null) return `802.1Q ${i.vlan}`;
@@ -346,6 +351,34 @@ function InterfaceTable({ device }: { device: DeviceView }) {
           ))}
         </tbody>
       </table>
+      {device.svis.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>SVI</th>
+              <th>상태</th>
+              <th>IP 주소</th>
+              <th>HSRP</th>
+            </tr>
+          </thead>
+          <tbody>
+            {device.svis.map((s) => (
+              <tr key={s.name}>
+                <td>{s.name}</td>
+                <td>
+                  {s.oper_up ? (
+                    <span className="state up">up</span>
+                  ) : (
+                    <span className="state down">{s.admin_up ? 'down' : 'shutdown'}</span>
+                  )}
+                </td>
+                <td className="mono">{s.ip ? `${s.ip}/${s.prefix}` : '—'}</td>
+                <td>{s.hsrp.length > 0 ? s.hsrp.join(', ') : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }

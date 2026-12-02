@@ -3,7 +3,7 @@
 
 export type DeviceId = number;
 export type LinkId = number;
-export type DeviceKind = 'router' | 'switch' | 'pc';
+export type DeviceKind = 'router' | 'l3_switch' | 'switch' | 'pc';
 export type CableType = 'straight' | 'crossover';
 export type CableChoice = 'auto' | CableType;
 /** Protocol family of a packet. New kinds appear automatically in the filter. */
@@ -31,6 +31,17 @@ export interface InterfaceView {
   switchport: string | null;
 }
 
+export interface SviView {
+  name: string;
+  vlan: number;
+  ip: string | null;
+  prefix: number | null;
+  admin_up: boolean;
+  oper_up: boolean;
+  /** HSRP groups, one line each. */
+  hsrp: string[];
+}
+
 export interface DeviceView {
   id: DeviceId;
   kind: DeviceKind;
@@ -48,6 +59,8 @@ export interface DeviceView {
   dhcp: boolean;
   /** PCs using DHCP. */
   dhcp_status: 'requesting' | 'bound' | 'failed' | 'released' | null;
+  /** Layer 3 switches: SVIs (`interface vlan N`). */
+  svis: SviView[];
 }
 
 export interface LinkEndView {

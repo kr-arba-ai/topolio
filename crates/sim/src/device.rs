@@ -21,7 +21,10 @@ pub const HISTORY_LIMIT: usize = 100;
 #[serde(rename_all = "snake_case")]
 pub enum DeviceKind {
     Router,
+    /// Layer 2 switch.
     Switch,
+    /// Layer 3 (multilayer) switch.
+    L3Switch,
     Pc,
 }
 
@@ -52,6 +55,10 @@ pub enum Timer {
     StpHello,
     /// Switch: classic STP ports finish listening/learning.
     StpForward,
+    /// Switch: send LACP data units and age out silent partners.
+    LacpTick,
+    /// Router / layer 3 switch: HSRP hello time.
+    HsrpTick,
 }
 
 /// Result of one line of console input.
@@ -86,6 +93,7 @@ impl Node {
     pub fn kind(&self) -> DeviceKind {
         match self {
             Node::Router(_) => DeviceKind::Router,
+            Node::Switch(s) if s.is_layer3() => DeviceKind::L3Switch,
             Node::Switch(_) => DeviceKind::Switch,
             Node::Pc(_) => DeviceKind::Pc,
         }
@@ -131,8 +139,18 @@ impl Node {
     /// Timers a device needs from the start (switch hellos).
     pub fn start_timers(&self) -> Vec<Action> {
         match self {
-            Node::Switch(_) => vec![Action::Schedule { delay_ms: 0, timer: Timer::StpHello }],
-            _ => Vec::new(),
+            Node::Switch(s) => {
+                let mut timers = vec![
+                    Action::Schedule { delay_ms: 0, timer: Timer::StpHello },
+                    Action::Schedule { delay_ms: 500, timer: Timer::LacpTick },
+                ];
+                if s.is_layer3() {
+                    timers.push(Action::Schedule { delay_ms: 1000, timer: Timer::HsrpTick });
+                }
+                timers
+            }
+            Node::Router(_) => vec![Action::Schedule { delay_ms: 1000, timer: Timer::HsrpTick }],
+            Node::Pc(_) => Vec::new(),
         }
     }
 
@@ -143,7 +161,7 @@ impl Node {
                 r.refresh_subinterfaces();
                 Vec::new()
             }
-            Node::Switch(_) => Vec::new(),
+            Node::Switch(s) => s.refresh_svis(),
             Node::Pc(p) => p.links_updated(),
         }
     }
@@ -169,7 +187,7 @@ impl Node {
     pub fn is_busy(&self) -> bool {
         match self {
             Node::Router(r) => r.rt.ping.is_some(),
-            Node::Switch(_) => false,
+            Node::Switch(s) => s.is_busy(),
             Node::Pc(p) => p.rt.job.is_some(),
         }
     }
@@ -210,7 +228,7 @@ impl Node {
                 let actions = r.abort_ping();
                 r.to_wire(actions)
             }
-            Node::Switch(_) => Vec::new(),
+            Node::Switch(s) => s.interrupt(0),
             Node::Pc(p) => p.interrupt(),
         }
     }
@@ -241,7 +259,7 @@ impl Node {
     pub fn port_went_down(&mut self, port: usize) {
         match self {
             Node::Router(r) => r.forget_arp_on(port),
-            Node::Switch(s) => s.forget_port(port),
+            Node::Switch(s) => s.port_down(port),
             Node::Pc(p) => p.forget_neighbors(),
         }
     }
@@ -254,7 +272,7 @@ impl Node {
     pub fn boot_banner(&self) -> String {
         match self {
             Node::Router(_) => crate::router::boot_banner(),
-            Node::Switch(_) => crate::switch::boot_banner(),
+            Node::Switch(s) => crate::switch::boot_banner(s.is_layer3()),
             Node::Pc(_) => crate::pc::boot_banner(),
         }
     }

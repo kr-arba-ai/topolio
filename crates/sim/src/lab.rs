@@ -240,6 +240,343 @@ pub fn vlan_basics_lab() -> Topology {
     t
 }
 
+/// Index of `GigabitEthernet0/<n>` on a switch.
+fn gi(n: usize) -> usize {
+    SWITCH_GI0_1 + n - 1
+}
+
+/// Adds a PC with a fixed address, cabled to a switch port.
+fn add_pc(t: &mut Topology, name: &str, x: f64, y: f64, ip: &str, gateway: Option<&str>, to: Endpoint) -> DeviceId {
+    let pc = t.add_device(DeviceKind::Pc, x, y);
+    t.rename_device(pc, name);
+    t.set_pc_ip(pc, ip.parse().ok(), "255.255.255.0".parse().ok(), gateway.and_then(|g| g.parse().ok()))
+        .expect("pc address");
+    t.connect(Endpoint { device: pc, iface: 0 }, to, CableChoice::Auto).expect("pc cable");
+    pc
+}
+
+/// Adds a switch (layer 2 or 3) whose canvas label is also its hostname,
+/// and types its configuration.
+fn add_switch(t: &mut Topology, kind: DeviceKind, name: &str, x: f64, y: f64, config: &[&str]) -> DeviceId {
+    let sw = t.add_device(kind, x, y);
+    t.rename_device(sw, name);
+    let hostname = format!("hostname {name}");
+    let mut lines = vec!["enable", "configure terminal", &hostname, "spanning-tree mode rapid-pvst"];
+    lines.extend_from_slice(config);
+    lines.extend_from_slice(&["end", "write memory"]);
+    type_lines(t, sw, &lines);
+    sw
+}
+
+/// EtherChannel between two layer 2 switches.
+///
+/// ```text
+///   SW1 Gi0/1 ===== Gi0/1 SW2      Port-channel 1 (trunk)
+///       Gi0/2 ===== Gi0/2          SW1 LACP active, SW2 passive
+///   Fa0/1 |              | Fa0/1
+///        PC1            PC2        VLAN 10, 192.168.10.0/24
+/// ```
+///
+/// Without the bundle spanning tree would block one of the two links;
+/// bundled, both carry traffic and losing one does not interrupt it.
+pub fn lacp_l2_lab() -> Topology {
+    let mut t = Topology::new("L2 LACP 실습");
+    let common = |mode: &'static str| -> Vec<String> {
+        vec![
+            "vlan 10".into(),
+            "name USERS".into(),
+            "interface FastEthernet0/1".into(),
+            "switchport mode access".into(),
+            "switchport access vlan 10".into(),
+            "interface GigabitEthernet0/1".into(),
+            format!("channel-group 1 mode {mode}"),
+            "interface GigabitEthernet0/2".into(),
+            format!("channel-group 1 mode {mode}"),
+            "interface port-channel 1".into(),
+            "description to peer switch".into(),
+            "switchport mode trunk".into(),
+        ]
+    };
+    let sw1_cfg = common("active");
+    let sw2_cfg = common("passive");
+    let sw1 = add_switch(&mut t, DeviceKind::Switch, "SW1", 312.0, 192.0, &sw1_cfg.iter().map(String::as_str).collect::<Vec<_>>());
+    let sw2 = add_switch(&mut t, DeviceKind::Switch, "SW2", 648.0, 192.0, &sw2_cfg.iter().map(String::as_str).collect::<Vec<_>>());
+    let ep = |device, iface| Endpoint { device, iface };
+    for n in [1, 2] {
+        t.connect(ep(sw1, gi(n)), ep(sw2, gi(n)), CableChoice::Auto).expect("channel cable");
+    }
+    add_pc(&mut t, "PC1", 312.0, 360.0, "192.168.10.11", None, ep(sw1, 0));
+    add_pc(&mut t, "PC2", 648.0, 360.0, "192.168.10.12", None, ep(sw2, 0));
+
+    let steps = [
+        "L2 LACP (EtherChannel) 실습",
+        "SW1(active) ↔ SW2(passive): Gi0/1, Gi0/2 두 줄을 Port-channel 1(트렁크)로 묶었어요.",
+        "PC1 192.168.10.11, PC2 192.168.10.12 (둘 다 VLAN 10)",
+        "",
+        "1. 패킷 캡처를 켜고 LACP만 보면 3초마다 LACPDU가 오가요.",
+        "2. SW1 CLI: show etherchannel summary → Po1(SU), Gi0/1(P) Gi0/2(P) 이면 묶인 상태",
+        "   show lacp neighbor → 상대 SW2가 passive(SP), bndl",
+        "3. show spanning-tree → 두 포트 대신 Po1 하나만 보이고 막힌(BLK) 포트가 없어요.",
+        "4. PC1에서 ping 192.168.10.12 → 성공",
+        "5. 장애: SW1에서 conf t → interface g0/1 → shutdown 후 PC1에서 ping -t 192.168.10.12",
+        "   → Gi0/2로 계속 통신. no shutdown으로 복구 (ping -t는 Ctrl+C로 멈춤)",
+        "6. 협상: SW1의 g0/1, g0/2를 channel-group 1 mode passive로 바꾸면 passive끼리라",
+        "   묶이지 않아요(I 표시). show spanning-tree에서 한 줄이 BLK. 다시 active로 복구",
+    ];
+    t.add_note(72.0, 456.0, 840.0, 300.0, &steps.join("\n"));
+    t
+}
+
+/// Inter-VLAN routing on a layer 3 switch with SVIs.
+///
+/// ```text
+///                 L3SW1 (ip routing)        Fa0/1 (VLAN 30)
+///      SVIs Vlan10 .10.1  Vlan20 .20.1  ------------------- PC30 (DHCP)
+///           Vlan30 .30.1  | Gi0/1 trunk
+///                         | Gi0/1 trunk
+///                        SW1 (layer 2)
+///                 Fa0/1 /     \ Fa0/2
+///                 PC10            PC20
+///          192.168.10.11      192.168.20.11
+/// ```
+pub fn l3_svi_lab() -> Topology {
+    let mut t = Topology::new("L3 스위치 SVI 실습");
+    let l3 = add_switch(
+        &mut t,
+        DeviceKind::L3Switch,
+        "L3SW1",
+        480.0,
+        120.0,
+        &[
+            "ip routing",
+            "vlan 10",
+            "name SALES",
+            "vlan 20",
+            "name DEV",
+            "vlan 30",
+            "name MGMT",
+            "interface GigabitEthernet0/1",
+            "switchport mode trunk",
+            "interface FastEthernet0/1",
+            "switchport mode access",
+            "switchport access vlan 30",
+            "interface vlan 10",
+            "description SALES gateway",
+            "ip address 192.168.10.1 255.255.255.0",
+            "interface vlan 20",
+            "description DEV gateway",
+            "ip address 192.168.20.1 255.255.255.0",
+            "interface vlan 30",
+            "description MGMT gateway",
+            "ip address 192.168.30.1 255.255.255.0",
+            "exit",
+            "ip dhcp excluded-address 192.168.30.1 192.168.30.9",
+            "ip dhcp pool MGMT",
+            "network 192.168.30.0 255.255.255.0",
+            "default-router 192.168.30.1",
+        ],
+    );
+    let sw1 = add_switch(
+        &mut t,
+        DeviceKind::Switch,
+        "SW1",
+        480.0,
+        288.0,
+        &[
+            "vlan 10",
+            "name SALES",
+            "vlan 20",
+            "name DEV",
+            "interface FastEthernet0/1",
+            "switchport mode access",
+            "switchport access vlan 10",
+            "interface FastEthernet0/2",
+            "switchport mode access",
+            "switchport access vlan 20",
+            "interface GigabitEthernet0/1",
+            "switchport mode trunk",
+        ],
+    );
+    let ep = |device, iface| Endpoint { device, iface };
+    t.connect(ep(l3, gi(1)), ep(sw1, gi(1)), CableChoice::Auto).expect("trunk cable");
+    add_pc(&mut t, "PC10", 336.0, 432.0, "192.168.10.11", Some("192.168.10.1"), ep(sw1, 0));
+    add_pc(&mut t, "PC20", 624.0, 432.0, "192.168.20.11", Some("192.168.20.1"), ep(sw1, 1));
+    let pc30 = t.add_device(DeviceKind::Pc, 768.0, 120.0);
+    t.rename_device(pc30, "PC30");
+    t.set_pc_dhcp(pc30).expect("pc");
+    t.connect(ep(pc30, 0), ep(l3, 0), CableChoice::Auto).expect("access cable");
+
+    let steps = [
+        "L3 스위치 SVI 실습 (VLAN 간 라우팅)",
+        "L3SW1: ip routing + SVI(interface vlan)가 각 VLAN의 게이트웨이 .1 / SW1은 L2, Gi0/1 트렁크",
+        "PC10 192.168.10.11, PC20 192.168.20.11 (고정 IP), PC30은 L3SW1의 DHCP로 주소를 받아요.",
+        "",
+        "1. L3SW1 CLI: show ip interface brief → Vlan10/20/30 up",
+        "   show ip route → C 192.168.10.0/24 is directly connected, Vlan10 ...",
+        "2. PC10에서 ping 192.168.20.11 → 성공 (L3SW1이 VLAN 10 → 20 라우팅)",
+        "3. PC30에서 ipconfig로 받은 주소 확인 → PC10에서 tracert <그 주소> (첫 홉 192.168.10.1)",
+        "4. L3SW1에서 show arp, show ip dhcp binding, show running-config로 설정 확인",
+        "5. 실험: L3SW1 conf t → no ip routing → PC10→PC20 ping 실패, ip routing으로 복구",
+        "6. 실험: interface vlan 20 → shutdown → PC20이 게이트웨이를 잃어요. no shutdown으로 복구",
+    ];
+    t.add_note(48.0, 528.0, 864.0, 264.0, &steps.join("\n"));
+    t
+}
+
+/// HSRP between two layer 3 switches, with load sharing: DSW1 is active
+/// for VLAN 10, DSW2 for VLAN 20, each the standby of the other.
+///
+/// ```text
+///        DSW1 Gi0/2 ======= Gi0/2 DSW2        (all links trunks)
+///     Gi0/1 \                     / Gi0/1
+///      Gi0/1 \                   / Gi0/2
+///               ASW1 (layer 2)
+///          Fa0/1 /        \ Fa0/2
+///             PC10          PC20
+///  VLAN 10: .2 DSW1 (pri 110), .3 DSW2, virtual .1
+///  VLAN 20: .2 DSW1, .3 DSW2 (pri 110), virtual .1
+/// ```
+pub fn l3_hsrp_lab() -> Topology {
+    let mut t = Topology::new("L3 스위치 HSRP 실습");
+    let dist = |me: u8, pri10: u8, pri20: u8| -> Vec<String> {
+        vec![
+            "ip routing".into(),
+            "vlan 10".into(),
+            "name USERS".into(),
+            "vlan 20".into(),
+            "name SERVERS".into(),
+            "interface GigabitEthernet0/1".into(),
+            "switchport mode trunk".into(),
+            "interface GigabitEthernet0/2".into(),
+            "switchport mode trunk".into(),
+            "interface vlan 10".into(),
+            format!("ip address 192.168.10.{me} 255.255.255.0"),
+            "standby 10 ip 192.168.10.1".into(),
+            format!("standby 10 priority {pri10}"),
+            "standby 10 preempt".into(),
+            "interface vlan 20".into(),
+            format!("ip address 192.168.20.{me} 255.255.255.0"),
+            "standby 20 ip 192.168.20.1".into(),
+            format!("standby 20 priority {pri20}"),
+            "standby 20 preempt".into(),
+        ]
+    };
+    let d1 = dist(2, 110, 100);
+    let d2 = dist(3, 100, 110);
+    let dsw1 = add_switch(&mut t, DeviceKind::L3Switch, "DSW1", 288.0, 120.0, &d1.iter().map(String::as_str).collect::<Vec<_>>());
+    let dsw2 = add_switch(&mut t, DeviceKind::L3Switch, "DSW2", 672.0, 120.0, &d2.iter().map(String::as_str).collect::<Vec<_>>());
+    let asw1 = add_switch(
+        &mut t,
+        DeviceKind::Switch,
+        "ASW1",
+        480.0,
+        288.0,
+        &[
+            "vlan 10",
+            "name USERS",
+            "vlan 20",
+            "name SERVERS",
+            "interface FastEthernet0/1",
+            "switchport mode access",
+            "switchport access vlan 10",
+            "interface FastEthernet0/2",
+            "switchport mode access",
+            "switchport access vlan 20",
+            "interface GigabitEthernet0/1",
+            "switchport mode trunk",
+            "interface GigabitEthernet0/2",
+            "switchport mode trunk",
+        ],
+    );
+    let ep = |device, iface| Endpoint { device, iface };
+    for (a, b) in [(ep(dsw1, gi(2)), ep(dsw2, gi(2))), (ep(dsw1, gi(1)), ep(asw1, gi(1))), (ep(dsw2, gi(1)), ep(asw1, gi(2)))] {
+        t.connect(a, b, CableChoice::Auto).expect("trunk cable");
+    }
+    add_pc(&mut t, "PC10", 360.0, 432.0, "192.168.10.11", Some("192.168.10.1"), ep(asw1, 0));
+    add_pc(&mut t, "PC20", 600.0, 432.0, "192.168.20.11", Some("192.168.20.1"), ep(asw1, 1));
+
+    let steps = [
+        "L3 스위치 HSRP 실습 (게이트웨이 이중화)",
+        "DSW1·DSW2 = L3 스위치, ASW1 = L2 스위치. PC의 게이트웨이는 가상 IP .1",
+        "VLAN 10은 DSW1이 Active(우선순위 110), VLAN 20은 DSW2가 Active(110) → 부하 분산",
+        "※ 작업공간을 연 뒤 약 10초가 지나야 Active/Standby가 정해져요.",
+        "",
+        "1. DSW1 CLI: show standby brief → Vl10 Active / Vl20 Standby (DSW2는 반대)",
+        "2. PC10에서 ping 192.168.20.11 → 성공 / arp -a → 192.168.10.1 = 0000.0c07.ac0a (가상 MAC)",
+        "3. 패킷 캡처 → HSRP 필터: 3초마다 Hello, Active는 가상 MAC에서 보내요.",
+        "4. 장애 전환: PC10에서 ping -t 192.168.20.11 실행해 두고",
+        "   DSW1 conf t → interface vlan 10 → shutdown",
+        "   → 약 10초 뒤 DSW2에 %HSRP-6-STATECHANGE: Vlan10 Grp 10 state Standby -> Active, ping 다시 성공",
+        "5. 복구: DSW1 interface vlan 10 → no shutdown → preempt라 DSW1이 다시 Active (Coup 패킷)",
+    ];
+    t.add_note(48.0, 528.0, 864.0, 276.0, &steps.join("\n"));
+    t
+}
+
+/// Two layer 3 switches joined by an LACP EtherChannel trunk, routing to
+/// each other over a transit VLAN.
+///
+/// ```text
+///   DSW1 Gi0/1 ===== Gi0/1 DSW2       Port-channel 1, LACP active/active,
+///        Gi0/2 ===== Gi0/2            trunk; VLAN 99 10.0.99.0/24 SVIs
+///   Fa0/1 |               | Fa0/1
+///        PC1             PC2
+///   VLAN 10 .10.11    VLAN 20 .20.11
+/// ```
+pub fn l3_lacp_lab() -> Topology {
+    let mut t = Topology::new("L3 스위치 LACP 실습");
+    let dist = |vlan: u8, me: u8, peer: u8, remote: u8| -> Vec<String> {
+        vec![
+            "ip routing".into(),
+            format!("vlan {vlan}"),
+            "vlan 99".into(),
+            "name TRANSIT".into(),
+            "interface FastEthernet0/1".into(),
+            "switchport mode access".into(),
+            format!("switchport access vlan {vlan}"),
+            "interface GigabitEthernet0/1".into(),
+            "channel-group 1 mode active".into(),
+            "interface GigabitEthernet0/2".into(),
+            "channel-group 1 mode active".into(),
+            "interface port-channel 1".into(),
+            "switchport mode trunk".into(),
+            format!("interface vlan {vlan}"),
+            format!("ip address 192.168.{vlan}.1 255.255.255.0"),
+            "interface vlan 99".into(),
+            format!("ip address 10.0.99.{me} 255.255.255.0"),
+            "exit".into(),
+            format!("ip route 192.168.{remote}.0 255.255.255.0 10.0.99.{peer}"),
+        ]
+    };
+    let d1 = dist(10, 1, 2, 20);
+    let d2 = dist(20, 2, 1, 10);
+    let dsw1 = add_switch(&mut t, DeviceKind::L3Switch, "DSW1", 312.0, 168.0, &d1.iter().map(String::as_str).collect::<Vec<_>>());
+    let dsw2 = add_switch(&mut t, DeviceKind::L3Switch, "DSW2", 648.0, 168.0, &d2.iter().map(String::as_str).collect::<Vec<_>>());
+    let ep = |device, iface| Endpoint { device, iface };
+    for n in [1, 2] {
+        t.connect(ep(dsw1, gi(n)), ep(dsw2, gi(n)), CableChoice::Auto).expect("channel cable");
+    }
+    add_pc(&mut t, "PC1", 312.0, 336.0, "192.168.10.11", Some("192.168.10.1"), ep(dsw1, 0));
+    add_pc(&mut t, "PC2", 648.0, 336.0, "192.168.20.11", Some("192.168.20.1"), ep(dsw2, 0));
+
+    let steps = [
+        "L3 스위치 LACP 실습 (L3 스위치 사이 EtherChannel + 라우팅)",
+        "DSW1 ↔ DSW2: Gi0/1, Gi0/2를 Port-channel 1(LACP active↔active, 트렁크)로 묶고",
+        "VLAN 99 SVI(10.0.99.1 / .2)와 정적 경로로 서로 라우팅. PC1은 VLAN 10, PC2는 VLAN 20",
+        "",
+        "1. DSW1 CLI: show etherchannel summary → Po1(SU) Gi0/1(P) Gi0/2(P)",
+        "   show lacp neighbor → 상대 DSW2가 active(SA), bndl",
+        "2. show ip route → S 192.168.20.0/24 [1/0] via 10.0.99.2",
+        "3. PC1에서 ping 192.168.20.11 → 성공 (PC1 → DSW1 → Po1 → DSW2 → PC2)",
+        "4. PC1에서 tracert 192.168.20.11 → 192.168.10.1 → 10.0.99.2 → 192.168.20.11",
+        "5. 장애: PC1에서 ping -t 192.168.20.11 실행해 두고 DSW1 interface g0/2 → shutdown",
+        "   → ping 계속 성공 (Po1은 Gi0/1로 유지), show etherchannel summary에 Gi0/2(D)",
+        "6. 두 포트 모두 shutdown하면 Vlan99가 down되고 경로가 사라져요. no shutdown으로 복구",
+    ];
+    t.add_note(72.0, 456.0, 840.0, 288.0, &steps.join("\n"));
+    t
+}
+
 fn type_lines(t: &mut Topology, device: DeviceId, lines: &[&str]) {
     for line in lines {
         t.console_input(device, line);

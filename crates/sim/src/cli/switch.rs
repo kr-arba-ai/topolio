@@ -1,19 +1,29 @@
-//! Switch-only commands: VLANs, switchport modes, MAC address table and
-//! spanning tree.
+//! Switch-only commands: VLANs, switchport modes, MAC address table,
+//! spanning tree and EtherChannel. A layer 3 switch adds SVIs, `ip
+//! routing`, static routes, HSRP and the DHCP server; those commands are
+//! handed to its routing engine (a [`Router`] without ports), so they
+//! behave exactly as on a router.
 
 use super::commands::{num_arg, word_arg};
 use super::parser::{Arg, Cmd};
 use super::{CliMode, IosDevice, IosShell, Platform};
 use crate::device::Action;
 use crate::interface::Interface;
+use crate::router::Router;
 use crate::switch::{
-    PortMode, PortRole, PortState, StpMode, Switch, BRIDGE_PRIORITY, DEFAULT_VLAN, FAST_PORT_COUNT, GIGABIT_PORT_COUNT,
-    SWITCH_MODEL,
+    ChannelGroup, ChannelMode, PortMode, PortRole, PortState, StpMode, Switch, SwitchPort, BRIDGE_PRIORITY,
+    DEFAULT_VLAN, FAST_PORT_COUNT, GIGABIT_PORT_COUNT, L3_SWITCH_MODEL, SWITCH_MODEL,
 };
 use std::fmt::Write;
 
 impl IosDevice for Switch {
-    const PLATFORM: Platform = Platform::Switch;
+    fn platform(&self) -> Platform {
+        if self.is_layer3() {
+            Platform::L3Switch
+        } else {
+            Platform::Switch
+        }
+    }
     const DEFAULT_HOSTNAME: &'static str = "Switch";
 
     fn shell(&self) -> &IosShell {
@@ -29,6 +39,10 @@ impl IosDevice for Switch {
         &mut self.interfaces
     }
 
+    fn is_busy(&self) -> bool {
+        Switch::is_busy(self)
+    }
+
     fn run_own(&mut self, cmd: Cmd, args: &[Arg], now: u64, actions: &mut Vec<Action>) {
         let say = |actions: &mut Vec<Action>, text: String| actions.push(Action::Console(text));
         let mode = self.shell.mode;
@@ -38,6 +52,8 @@ impl IosDevice for Switch {
             Cmd::ShowSpanningTree => say(actions, self.show_spanning_tree(now)),
             Cmd::ShowVlanBrief => say(actions, self.show_vlan_brief()),
             Cmd::ShowInterfacesTrunk => say(actions, self.show_interfaces_trunk()),
+            Cmd::ShowEtherchannelSummary => say(actions, self.show_etherchannel_summary()),
+            Cmd::ShowLacpNeighbor => say(actions, self.show_lacp_neighbor(now)),
 
             Cmd::Vlan => {
                 let id = num_arg(args, 0) as u16;
@@ -73,22 +89,109 @@ impl IosDevice for Switch {
             | Cmd::NoSwitchportAccessVlan
             | Cmd::SwitchportTrunkNativeVlan
             | Cmd::NoSwitchportTrunkNativeVlan => {
-                let CliMode::InterfaceConfig(port) = mode else { return };
                 let vlan = num_arg(args, 0) as u16;
                 if cmd == Cmd::SwitchportAccessVlan && self.ensure_vlan(vlan) {
                     say(actions, format!("% Access VLAN does not exist. Creating vlan {vlan}\n"));
                 }
-                self.set_switchport(port, |sp| match cmd {
+                let change = |sp: &mut SwitchPort| match cmd {
                     Cmd::SwitchportModeAccess => sp.mode = PortMode::Access,
                     Cmd::SwitchportModeTrunk => sp.mode = PortMode::Trunk,
                     Cmd::SwitchportAccessVlan => sp.access_vlan = vlan,
                     Cmd::NoSwitchportAccessVlan => sp.access_vlan = DEFAULT_VLAN,
                     Cmd::SwitchportTrunkNativeVlan => sp.native_vlan = vlan,
                     _ => sp.native_vlan = DEFAULT_VLAN,
-                });
+                };
+                match mode {
+                    // A port channel passes its settings on to every member,
+                    // and a member keeps the settings of its channel.
+                    CliMode::PortChannelConfig(id) => self.set_channel_switchport(id, change),
+                    CliMode::InterfaceConfig(port) => match self.switchports[port].channel {
+                        Some(c) => self.set_channel_switchport(c.group, change),
+                        None => self.set_switchport(port, change),
+                    },
+                    _ => return,
+                }
                 actions.push(Action::ConfigChanged);
             }
-            _ => {}
+
+            Cmd::ChannelGroupActive | Cmd::ChannelGroupPassive | Cmd::ChannelGroupOn => {
+                let CliMode::InterfaceConfig(port) = mode else { return };
+                let group = num_arg(args, 0) as u16;
+                let wanted = match cmd {
+                    Cmd::ChannelGroupActive => ChannelMode::Active,
+                    Cmd::ChannelGroupPassive => ChannelMode::Passive,
+                    _ => ChannelMode::On,
+                };
+                self.configure_channel_group(port, group, wanted, actions);
+            }
+            Cmd::NoChannelGroup => {
+                let CliMode::InterfaceConfig(port) = mode else { return };
+                if self.switchports[port].channel.take().is_some() {
+                    self.port_down(port);
+                    actions.push(Action::ConfigChanged);
+                }
+            }
+            Cmd::InterfacePortChannel => {
+                let id = num_arg(args, 0) as u16;
+                self.port_channel_mut(id, &SwitchPort::default());
+                self.shell.mode = CliMode::PortChannelConfig(id);
+                actions.push(Action::ConfigChanged);
+            }
+            Cmd::NoInterfacePortChannel => {
+                let id = num_arg(args, 0) as u16;
+                if self.port_channel(id).is_none() {
+                    say(actions, "% Interface not found\n".into());
+                    return;
+                }
+                self.port_channels.retain(|p| p.id != id);
+                for port in self.channel_members(id) {
+                    self.switchports[port].channel = None;
+                    self.port_down(port);
+                }
+                actions.push(Action::ConfigChanged);
+            }
+            Cmd::Shutdown | Cmd::NoShutdown | Cmd::Description | Cmd::NoDescription => {
+                // Reached only for port channels and SVIs; ports are handled
+                // by the shared code.
+                self.configure_logical_iface(cmd, args, now, actions);
+            }
+
+            // ----- layer 3 ---------------------------------------------
+            _ if !self.is_layer3() => {}
+            Cmd::IpRouting | Cmd::NoIpRouting => {
+                if let Some(engine) = self.l3.as_mut() {
+                    engine.ip_routing = cmd == Cmd::IpRouting;
+                    actions.push(Action::ConfigChanged);
+                }
+            }
+            Cmd::InterfaceVlan => {
+                let vlan = num_arg(args, 0) as u16;
+                self.ensure_svi(vlan);
+                self.shell.mode = CliMode::SviConfig(vlan);
+                actions.push(Action::ConfigChanged);
+            }
+            Cmd::NoInterfaceVlan => {
+                if self.remove_svi(num_arg(args, 0) as u16) {
+                    actions.push(Action::ConfigChanged);
+                }
+            }
+            Cmd::ShowIpInterfaceBrief => say(actions, self.show_ip_interface_brief()),
+            Cmd::IpAddress
+            | Cmd::NoIpAddress
+            | Cmd::StandbyIp
+            | Cmd::StandbyPriority
+            | Cmd::StandbyPreempt
+            | Cmd::NoStandbyPreempt
+            | Cmd::NoStandby => {
+                let CliMode::SviConfig(vlan) = mode else { return };
+                let Some(svi) = self.svi(vlan) else { return };
+                self.delegate(cmd, args, CliMode::InterfaceConfig(svi), now, actions);
+            }
+            Cmd::DhcpNetwork | Cmd::DhcpDefaultRouter | Cmd::DhcpDnsServer => {
+                self.delegate(cmd, args, mode, now, actions)
+            }
+            // Routing table, ARP, ping, static routes, DHCP pools, HSRP status.
+            _ => self.delegate(cmd, args, CliMode::GlobalConfig, now, actions),
         }
     }
 
@@ -105,9 +208,55 @@ impl IosDevice for Switch {
             PortMode::Access => {}
             PortMode::Trunk => out.push_str(" switchport mode trunk\n"),
         }
+        if let Some(c) = sp.channel {
+            let _ = writeln!(out, " channel-group {} mode {}", c.group, c.mode.keyword());
+        }
+    }
+
+    fn config_extra_interfaces(&self, out: &mut String) {
+        for po in &self.port_channels {
+            let _ = writeln!(out, "interface Port-channel{}", po.id);
+            if let Some(d) = &po.description {
+                let _ = writeln!(out, " description {d}");
+            }
+            let sp = &po.switchport;
+            if sp.access_vlan != DEFAULT_VLAN {
+                let _ = writeln!(out, " switchport access vlan {}", sp.access_vlan);
+            }
+            if sp.native_vlan != DEFAULT_VLAN {
+                let _ = writeln!(out, " switchport trunk native vlan {}", sp.native_vlan);
+            }
+            if sp.mode == PortMode::Trunk {
+                out.push_str(" switchport mode trunk\n");
+            }
+            out.push_str("!\n");
+        }
+        let Some(engine) = self.l3.as_ref() else { return };
+        for svi in &engine.interfaces {
+            let _ = writeln!(out, "interface {}", svi.name);
+            if let Some(d) = &svi.description {
+                let _ = writeln!(out, " description {d}");
+            }
+            match svi.addr {
+                Some(a) => {
+                    let _ = writeln!(out, " ip address {} {}", a.ip, a.mask);
+                }
+                None => out.push_str(" no ip address\n"),
+            }
+            engine.hsrp_config_lines(&svi.name, out);
+            if !svi.admin_up {
+                out.push_str(" shutdown\n");
+            }
+            out.push_str("!\n");
+        }
     }
 
     fn config_global_lines(&self, out: &mut String) {
+        if let Some(engine) = self.l3.as_ref() {
+            if engine.ip_routing {
+                out.push_str("ip routing\n!\n");
+            }
+        }
         match self.stp_mode {
             StpMode::Pvst => out.push_str("spanning-tree mode pvst\n"),
             StpMode::RapidPvst => out.push_str("spanning-tree mode rapid-pvst\n"),
@@ -120,12 +269,20 @@ impl IosDevice for Switch {
             }
             out.push_str("!\n");
         }
+        if let Some(engine) = self.l3.as_ref() {
+            engine.config_global_lines(out);
+        }
     }
 
     fn show_version(&self) -> String {
+        let (model, build) = if self.is_layer3() {
+            (L3_SWITCH_MODEL, "VLANs, 802.1Q trunks, STP/RSTP, EtherChannel (LACP), SVIs, ip routing, HSRP, DHCP server")
+        } else {
+            (SWITCH_MODEL, "VLANs, 802.1Q trunks, MAC learning, STP/RSTP, EtherChannel (LACP)")
+        };
         format!(
-            "NetSim IOS-style Software, {SWITCH_MODEL} (simulated)\n\
-             Build: VLANs, 802.1Q trunks, MAC learning, spanning tree (PVST/RSTP)\n\n\
+            "NetSim IOS-style Software, {model} (simulated)\n\
+             Build: {build}\n\n\
              {} uptime is 0 minutes\n\
              Base ethernet MAC Address: {}\n\
              {FAST_PORT_COUNT} FastEthernet interfaces\n\
@@ -141,6 +298,204 @@ impl IosDevice for Switch {
 }
 
 impl Switch {
+    /// Runs a router command on the routing engine of a layer 3 switch.
+    /// `engine_mode` is the mode the command runs in there (e.g. the
+    /// SVI's interface mode); a DHCP pool mode is carried back.
+    fn delegate(&mut self, cmd: Cmd, args: &[Arg], engine_mode: CliMode, now: u64, actions: &mut Vec<Action>) {
+        let Some(engine) = self.l3.as_mut() else { return };
+        engine.shell.mode = engine_mode;
+        let mut out = Vec::new();
+        <Router as IosDevice>::run_own(engine, cmd, args, now, &mut out);
+        if let CliMode::DhcpConfig(pool) = engine.shell.mode {
+            self.shell.mode = CliMode::DhcpConfig(pool);
+        }
+        engine.shell.mode = CliMode::PrivExec;
+        actions.extend(self.engine_out(out, now));
+    }
+
+    /// `channel-group N mode active|passive|on` on a port.
+    fn configure_channel_group(&mut self, port: usize, group: u16, wanted: ChannelMode, actions: &mut Vec<Action>) {
+        let others: Vec<ChannelMode> = self
+            .channel_members(group)
+            .into_iter()
+            .filter(|&p| p != port)
+            .filter_map(|p| self.switchports[p].channel.map(|c| c.mode))
+            .collect();
+        if others.iter().any(|m| m.is_lacp() != wanted.is_lacp()) {
+            actions.push(Action::Console(format!(
+                "% Command rejected (Port-channel{group}, {}): Invalid EtherChannel mode\n",
+                self.interfaces[port].table_name()
+            )));
+            return;
+        }
+        if self.port_channel(group).is_none() {
+            actions.push(Action::Console(format!("Creating a port-channel interface Port-channel {group}\n\n")));
+        }
+        let template = self.switchports[port].clone();
+        let po = self.port_channel_mut(group, &template).switchport.clone();
+        // The port takes over the port channel's settings.
+        self.switchports[port] = SwitchPort { channel: Some(ChannelGroup { group, mode: wanted }), ..po };
+        self.port_down(port);
+        actions.push(Action::ConfigChanged);
+    }
+
+    /// shutdown / description on `interface Port-channel N` or `interface Vlan N`.
+    fn configure_logical_iface(&mut self, cmd: Cmd, args: &[Arg], _now: u64, actions: &mut Vec<Action>) {
+        let description = match args.first() {
+            Some(Arg::Line(l)) => Some(l.chars().take(240).collect::<String>()),
+            _ => None,
+        };
+        match self.shell.mode {
+            CliMode::PortChannelConfig(id) => {
+                match cmd {
+                    Cmd::Shutdown | Cmd::NoShutdown => {
+                        for port in self.channel_members(id) {
+                            self.interfaces[port].admin_up = cmd == Cmd::NoShutdown;
+                            self.forget_port(port);
+                        }
+                    }
+                    _ => {
+                        let template = SwitchPort::default();
+                        self.port_channel_mut(id, &template).description = description;
+                    }
+                }
+                actions.push(Action::ConfigChanged);
+            }
+            CliMode::SviConfig(vlan) => {
+                let Some(svi) = self.svi(vlan) else { return };
+                let Some(engine) = self.l3.as_mut() else { return };
+                let ifc = &mut engine.interfaces[svi];
+                match cmd {
+                    Cmd::Shutdown => ifc.admin_up = false,
+                    Cmd::NoShutdown => ifc.admin_up = true,
+                    _ => ifc.description = description,
+                }
+                engine.forget_arp_on(svi);
+                actions.push(Action::ConfigChanged);
+            }
+            _ => {}
+        }
+    }
+
+    fn show_etherchannel_summary(&self) -> String {
+        let mut out = String::from(
+            "Flags:  D - down        P - bundled in port-channel\n\
+             \x20       I - stand-alone s - suspended\n\
+             \x20       H - Hot-standby (LACP only)\n\
+             \x20       R - Layer3      S - Layer2\n\
+             \x20       U - in use      f - failed to allocate aggregator\n\n",
+        );
+        let groups: Vec<u16> = self.port_channels.iter().map(|p| p.id).collect();
+        let in_use = groups.iter().filter(|&&g| !self.bundled_ports(g).is_empty()).count();
+        let _ = writeln!(out, "Number of channel-groups in use: {}", groups.len());
+        let _ = writeln!(out, "Number of aggregators:           {in_use}\n");
+        out.push_str("Group  Port-channel  Protocol    Ports\n");
+        out.push_str("------+-------------+-----------+-----------------------------------------------\n");
+        for g in groups {
+            let members = self.channel_members(g);
+            let protocol = match members.first().and_then(|&p| self.switchports[p].channel) {
+                Some(c) if c.mode.is_lacp() => "LACP",
+                Some(_) => "-",
+                None => "",
+            };
+            let po_flags = if self.bundled_ports(g).is_empty() { "SD" } else { "SU" };
+            let ports: Vec<String> = members
+                .iter()
+                .map(|&p| {
+                    let flag = if self.bundle_of(p).is_some() {
+                        "P"
+                    } else if !self.interfaces[p].oper_up {
+                        "D"
+                    } else {
+                        "I"
+                    };
+                    format!("{}({flag})", self.interfaces[p].table_name())
+                })
+                .collect();
+            let po = format!("Po{g}({po_flags})");
+            let _ = writeln!(out, "{g:<7}{po:<14}{protocol:<12}{}", ports.join(" "));
+        }
+        out
+    }
+
+    fn show_lacp_neighbor(&self, now: u64) -> String {
+        let mut out = String::from(
+            "Flags:  S - Device is requesting Slow LACPDUs\n\
+             \x20       F - Device is requesting Fast LACPDUs\n\
+             \x20       A - Device is in Active mode       P - Device is in Passive mode\n\n",
+        );
+        for po in &self.port_channels {
+            let members: Vec<usize> = self
+                .channel_members(po.id)
+                .into_iter()
+                .filter(|&p| self.switchports[p].channel.is_some_and(|c| c.mode.is_lacp()))
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            let _ = writeln!(out, "Channel group {} neighbors\n\nPartner's information:\n", po.id);
+            out.push_str("          Partner         Partner                     Partner\n");
+            out.push_str("Port      Flags  State    System ID       Age  Key    Port Number\n");
+            for p in members {
+                let name = self.interfaces[p].table_name();
+                match self.rt.lacp.get(&p) {
+                    Some(n) => {
+                        let flags = if n.actor.active { "SA" } else { "SP" };
+                        let state = if n.actor.in_sync { "bndl" } else { "indep" };
+                        let age = now.saturating_sub(n.heard_at) / 1000;
+                        let _ = writeln!(
+                            out,
+                            "{name:<10}{flags:<7}{state:<9}{:<16}{:<5}0x{:<5X}0x{:X}",
+                            n.actor.system,
+                            format!("{age}s"),
+                            n.actor.key,
+                            n.actor.port
+                        );
+                    }
+                    None => {
+                        let _ = writeln!(out, "{name:<10}(no partner heard)");
+                    }
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn show_ip_interface_brief(&self) -> String {
+        let mut out = format!(
+            "{:<23}{:<16}{:<4}{:<7}{:<22}{}\n",
+            "Interface", "IP-Address", "OK?", "Method", "Status", "Protocol"
+        );
+        let row = |out: &mut String, name: &str, ip: String, method: &str, admin: bool, up: bool| {
+            let status = if !admin {
+                "administratively down"
+            } else if up {
+                "up"
+            } else {
+                "down"
+            };
+            let _ = writeln!(out, "{name:<23}{ip:<16}{:<4}{method:<7}{status:<22}{}", "YES", if up { "up" } else { "down" });
+        };
+        for po in &self.port_channels {
+            let up = !self.bundled_ports(po.id).is_empty();
+            row(&mut out, &format!("Port-channel{}", po.id), "unassigned".into(), "unset", true, up);
+        }
+        for ifc in &self.interfaces {
+            row(&mut out, &ifc.name, "unassigned".into(), "unset", ifc.admin_up, ifc.oper_up);
+        }
+        if let Some(engine) = self.l3.as_ref() {
+            for svi in &engine.interfaces {
+                let (ip, method) = match svi.addr {
+                    Some(a) => (a.ip.to_string(), "manual"),
+                    None => ("unassigned".to_string(), "unset"),
+                };
+                row(&mut out, &svi.name, ip, method, svi.admin_up, svi.oper_up);
+            }
+        }
+        out
+    }
+
     fn show_mac_address_table(&self, now: u64) -> String {
         let mut out = String::from(
             "          Mac Address Table\n\
@@ -149,7 +504,7 @@ impl Switch {
              ----    -----------       --------    -----\n\n",
         );
         for ((vlan, mac), e) in self.live_entries(now) {
-            let port = self.interfaces[e.port].table_name();
+            let port = self.logical_name(e.port);
             let _ = writeln!(out, "{vlan:>4}    {mac:<18}{:<12}{port}", "DYNAMIC");
         }
         out
@@ -177,8 +532,10 @@ impl Switch {
     }
 
     fn show_interfaces_trunk(&self) -> String {
-        let trunks: Vec<usize> =
-            (0..self.interfaces.len()).filter(|&p| self.switchports[p].mode == PortMode::Trunk).collect();
+        // A bundle is listed once, as its port channel.
+        let trunks: Vec<usize> = (0..self.interfaces.len())
+            .filter(|&p| self.switchports[p].mode == PortMode::Trunk && self.logical(p) == p)
+            .collect();
         if trunks.is_empty() {
             return String::new();
         }
@@ -189,7 +546,7 @@ impl Switch {
             let _ = writeln!(
                 out,
                 "{:<12}{:<13}{:<15}{:<14}{}",
-                self.interfaces[p].table_name(),
+                self.logical_name(p),
                 "on",
                 "802.1q",
                 status,
@@ -198,16 +555,16 @@ impl Switch {
         }
         out.push_str("\nPort        Vlans allowed on trunk\n");
         for &p in &trunks {
-            let _ = writeln!(out, "{:<12}1-4094", self.interfaces[p].table_name());
+            let _ = writeln!(out, "{:<12}1-4094", self.logical_name(p));
         }
         out.push_str("\nPort        Vlans allowed and active in management domain\n");
         for &p in &trunks {
-            let _ = writeln!(out, "{:<12}{}", self.interfaces[p].table_name(), all_vlans.join(","));
+            let _ = writeln!(out, "{:<12}{}", self.logical_name(p), all_vlans.join(","));
         }
         out.push_str("\nPort        Vlans in spanning tree forwarding state and not pruned\n");
         for &p in &trunks {
             let forwarding = if self.interfaces[p].forwarding() { all_vlans.join(",") } else { "none".into() };
-            let _ = writeln!(out, "{:<12}{forwarding}", self.interfaces[p].table_name());
+            let _ = writeln!(out, "{:<12}{forwarding}", self.logical_name(p));
         }
         out
     }
@@ -226,7 +583,7 @@ impl Switch {
                 .roles
                 .iter()
                 .enumerate()
-                .filter(|(p, role)| role.is_some() && self.switchports[*p].carries(vlan))
+                .filter(|(p, role)| role.is_some() && self.switchports[*p].carries(vlan) && self.logical(*p) == *p)
                 .map(|(p, _)| p)
                 .collect();
             if ports.is_empty() {
@@ -240,7 +597,11 @@ impl Switch {
                 None => out.push_str("             This bridge is the root\n"),
                 Some(p) => {
                     let _ = writeln!(out, "             Cost        {}", stp.root_cost);
-                    let _ = writeln!(out, "             Port        {}({})", p + 1, self.interfaces[p].name);
+                    let name = match self.bundle_of(p) {
+                        Some(g) => format!("Port-channel{g}"),
+                        None => self.interfaces[p].name.clone(),
+                    };
+                    let _ = writeln!(out, "             Port        {}({name})", p + 1);
                 }
             }
             out.push_str("             Hello Time  2 sec  Max Age 20 sec  Forward Delay 15 sec\n\n");
@@ -261,7 +622,7 @@ impl Switch {
                     PortState::Learning => "LRN",
                     PortState::Forwarding => "FWD",
                 };
-                let name = self.interfaces[p].table_name();
+                let name = self.logical_name(p);
                 let _ = writeln!(out, "{name:<17}{role:<5}{state:<4}{:<10}128.{:<4} P2p", self.port_cost(p), p + 1);
             }
             out.push('\n');

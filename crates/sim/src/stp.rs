@@ -45,15 +45,29 @@ impl Topology {
         if bridges.is_empty() {
             return false;
         }
+        // EtherChannel bundles first: a bundle is one port for spanning tree.
+        let mut bundles_changed = false;
+        for dev in self.devices.values_mut() {
+            if let Node::Switch(s) = &mut dev.node {
+                bundles_changed |= s.recompute_bundles(now);
+            }
+        }
+        let logical = |e: Endpoint| match self.devices.get(&e.device).map(|d| &d.node) {
+            Some(Node::Switch(s)) => Endpoint { device: e.device, iface: s.logical(e.iface) },
+            _ => e,
+        };
 
         let is_up = |e: Endpoint| self.iface(e).is_some_and(|i| i.oper_up);
-        let segments: Vec<Segment> = self
-            .links
-            .values()
-            .filter(|l| bridges.contains_key(&l.a.device) && bridges.contains_key(&l.b.device))
-            .filter(|l| is_up(l.a) && is_up(l.b))
-            .map(|l| Segment { a: l.a, b: l.b })
-            .collect();
+        let mut segments: Vec<Segment> = Vec::new();
+        for l in self.links.values() {
+            if !(bridges.contains_key(&l.a.device) && bridges.contains_key(&l.b.device) && is_up(l.a) && is_up(l.b)) {
+                continue;
+            }
+            let (a, b) = (logical(l.a), logical(l.b));
+            if !segments.iter().any(|s| (s.a == a && s.b == b) || (s.a == b && s.b == a)) {
+                segments.push(Segment { a, b });
+            }
+        }
         let cost = |e: Endpoint| match self.devices.get(&e.device).map(|d| &d.node) {
             Some(Node::Switch(s)) => s.port_cost(e.iface),
             _ => 0,
@@ -126,7 +140,19 @@ impl Topology {
             }
         }
 
-        let mut changed = false;
+        // Every member of a bundle takes the role of the bundle.
+        for (&id, list) in roles.iter_mut() {
+            if let Node::Switch(s) = &self.devices[&id].node {
+                for p in 0..list.len() {
+                    let rep = s.logical(p);
+                    if rep != p {
+                        list[p] = list[rep];
+                    }
+                }
+            }
+        }
+
+        let mut changed = bundles_changed;
         for (id, roles) in roles {
             let state = StpState {
                 root: best[&id].root,

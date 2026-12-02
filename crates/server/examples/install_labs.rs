@@ -1,0 +1,63 @@
+//! Puts the ready-made practice labs into user1's workspaces.
+//!
+//! ```text
+//! cargo run -p netsim-server --example install_labs -- [data dir] [user]
+//! ```
+//!
+//! Each lab gets a workspace with a fixed id (`wlab-...`), so running it
+//! again only refreshes the topologies (the old file is kept as
+//! `default.json.bak`). Stop the server first: it keeps open topologies in
+//! memory and would save over the new files.
+
+use netsim_sim::lab;
+use netsim_sim::Topology;
+use rusqlite::{params, Connection};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let data_dir = args.next().unwrap_or_else(|| "data".into());
+    let owner = args.next().unwrap_or_else(|| "user1".into());
+    let labs: [(&str, fn() -> Topology); 4] = [
+        ("wlab-l2-lacp", lab::lacp_l2_lab),
+        ("wlab-l3-svi", lab::l3_svi_lab),
+        ("wlab-l3-hsrp", lab::l3_hsrp_lab),
+        ("wlab-l3-lacp", lab::l3_lacp_lab),
+    ];
+
+    let db = Connection::open(Path::new(&data_dir).join("netsim.db")).expect("open netsim.db");
+    let exists: bool = db
+        .query_row("SELECT COUNT(*) FROM users WHERE username = ?1", params![owner], |r| r.get::<_, i64>(0))
+        .map(|n| n > 0)
+        .expect("read users");
+    if !exists {
+        eprintln!("no user named {owner}; start the server once so it creates the test accounts");
+        std::process::exit(1);
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+
+    for (n, (id, build)) in labs.iter().enumerate() {
+        let mut topology = build();
+        lab::run_for(&mut topology, 3_000);
+        let name = topology.name.clone();
+        // Keep the labs in this order in the workspace list.
+        db.execute(
+            "INSERT OR IGNORE INTO workspaces (id, owner, name, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, owner, name, now + n as u64],
+        )
+        .expect("insert workspace");
+        db.execute("UPDATE workspaces SET name = ?1, owner = ?2 WHERE id = ?3", params![name, owner, id])
+            .expect("update workspace");
+
+        let dir = Path::new(&data_dir).join("workspaces").join(id).join("topologies");
+        std::fs::create_dir_all(&dir).expect("create folder");
+        let path = dir.join("default.json");
+        if path.exists() {
+            std::fs::copy(&path, dir.join("default.json.bak")).expect("back up old topology");
+        }
+        let json = serde_json::to_string_pretty(&topology).expect("serialize");
+        std::fs::write(&path, json).expect("write topology");
+        println!("{id}: {name} -> {}", path.display());
+    }
+}

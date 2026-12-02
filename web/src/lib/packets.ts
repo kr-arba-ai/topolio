@@ -4,6 +4,8 @@ const KIND_COLORS: Record<string, string> = {
   ICMP: '#2563eb',
   DHCP: '#059669',
   STP: '#9333ea',
+  LACP: '#0891b2',
+  HSRP: '#db2777',
 };
 
 export function kindColor(kind: string): string {

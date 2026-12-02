@@ -13,7 +13,9 @@ use std::fmt::Write;
 use std::net::Ipv4Addr;
 
 impl IosDevice for Router {
-    const PLATFORM: Platform = Platform::Router;
+    fn platform(&self) -> Platform {
+        Platform::Router
+    }
     const DEFAULT_HOSTNAME: &'static str = "Router";
 
     fn shell(&self) -> &IosShell {
@@ -128,6 +130,12 @@ impl IosDevice for Router {
                 actions.push(Action::ConfigChanged);
             }
             Cmd::ShowIpDhcpBinding => say(actions, self.show_ip_dhcp_binding()),
+            Cmd::ShowStandby => say(actions, self.show_standby()),
+            Cmd::ShowStandbyBrief => say(actions, self.show_standby_brief()),
+            Cmd::StandbyIp | Cmd::StandbyPriority | Cmd::StandbyPreempt | Cmd::NoStandbyPreempt | Cmd::NoStandby => {
+                let CliMode::InterfaceConfig(i) = self.shell.mode else { return };
+                self.configure_standby(i, cmd, args, actions);
+            }
             _ => {}
         }
     }
@@ -143,6 +151,7 @@ impl IosDevice for Router {
             }
             None => out.push_str(" no ip address\n"),
         }
+        self.hsrp_config_lines(&ifc.name, out);
         if !ifc.is_subinterface() {
             out.push_str(" duplex auto\n speed auto\n");
         }
@@ -201,6 +210,54 @@ impl IosDevice for Router {
 }
 
 impl Router {
+    /// `standby <group> ip|priority|preempt`, `no standby <group> [preempt]`.
+    fn configure_standby(&mut self, i: usize, cmd: Cmd, args: &[Arg], actions: &mut Vec<Action>) {
+        let group = num_arg(args, 0) as u8;
+        match cmd {
+            Cmd::StandbyIp => {
+                let vip = ip_arg(args, 1);
+                match self.interfaces[i].addr {
+                    Some(a) if !a.contains(vip) => {
+                        actions.push(Action::Console(format!(
+                            "% Warning: address {vip} is not within a subnet on this interface\n"
+                        )));
+                        return;
+                    }
+                    Some(a) if a.ip == vip => {
+                        actions.push(Action::Console(format!("% address {vip} in group {group} is the interface address\n")));
+                        return;
+                    }
+                    _ => {}
+                }
+                self.hsrp_group_mut(i, group).virtual_ip = Some(vip);
+            }
+            Cmd::StandbyPriority => self.hsrp_group_mut(i, group).priority = num_arg(args, 1) as u8,
+            Cmd::StandbyPreempt => self.hsrp_group_mut(i, group).preempt = true,
+            Cmd::NoStandbyPreempt => self.hsrp_group_mut(i, group).preempt = false,
+            _ => {
+                if !self.remove_hsrp_group(i, group) {
+                    return;
+                }
+            }
+        }
+        actions.push(Action::ConfigChanged);
+    }
+
+    /// `standby ...` lines of an interface in `show running-config`.
+    pub(crate) fn hsrp_config_lines(&self, iface: &str, out: &mut String) {
+        for g in self.hsrp.iter().filter(|g| g.iface == iface) {
+            if let Some(vip) = g.virtual_ip {
+                let _ = writeln!(out, " standby {} ip {vip}", g.group);
+            }
+            if g.priority != crate::hsrp::DEFAULT_PRIORITY {
+                let _ = writeln!(out, " standby {} priority {}", g.group, g.priority);
+            }
+            if g.preempt {
+                let _ = writeln!(out, " standby {} preempt", g.group);
+            }
+        }
+    }
+
     fn configure_address(&mut self, i: usize, cmd: Cmd, args: &[Arg], actions: &mut Vec<Action>) {
         if cmd == Cmd::IpAddress && self.interfaces[i].is_subinterface() && self.interfaces[i].dot1q.is_none() {
             actions.push(Action::Console(
@@ -289,7 +346,7 @@ impl Router {
         out
     }
 
-    fn show_ip_interface_brief(&self) -> String {
+    pub(crate) fn show_ip_interface_brief(&self) -> String {
         let mut out = format!(
             "{:<23}{:<16}{:<4}{:<7}{:<22}{}\n",
             "Interface", "IP-Address", "OK?", "Method", "Status", "Protocol"

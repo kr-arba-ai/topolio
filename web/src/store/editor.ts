@@ -85,7 +85,8 @@ const EVENT_BATCH_MS = 100;
 let pendingEvents: PacketEvent[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 const CONSOLE_TEXT_LIMIT = 200_000;
-export const KNOWN_PACKET_KINDS = ['ARP', 'ICMP'];
+/** Filter buttons always shown, whether or not such packets were seen yet. */
+export const KNOWN_PACKET_KINDS = ['ARP', 'ICMP', 'DHCP', 'STP', 'LACP', 'HSRP'];
 
 const savedPref = <T,>(key: string, fallback: T): T => {
   try {

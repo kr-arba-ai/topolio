@@ -4,9 +4,9 @@ import { Icon } from '../components/Icon';
 import { useSession } from '../store/session';
 
 const FEATURES = [
-  { icon: 'lan', title: '라우터 · 스위치 · PC', text: '끌어다 놓고 케이블로 연결하면 링크 상태가 바로 보여요.' },
-  { icon: 'terminal', title: 'IOS 스타일 CLI', text: '약어, ? 도움말, Tab 완성까지. VLAN, 서브인터페이스, DHCP, RSTP를 설정해 보세요.' },
-  { icon: 'conversion_path', title: '패킷 흐름 보기', text: 'ARP, ICMP, DHCP, BPDU가 케이블 위를 움직이고 계층별 내용을 열어 볼 수 있어요.' },
+  { icon: 'lan', title: '라우터 · L2/L3 스위치 · PC', text: '끌어다 놓고 케이블로 연결하면 링크 상태가 바로 보여요.' },
+  { icon: 'terminal', title: 'IOS 스타일 CLI', text: '약어, ? 도움말, Tab 완성까지. VLAN, 서브인터페이스, DHCP, RSTP, LACP, SVI, HSRP를 설정해 보세요.' },
+  { icon: 'conversion_path', title: '패킷 흐름 보기', text: 'ARP, ICMP, DHCP, BPDU, LACP, HSRP가 케이블 위를 움직이고 계층별 내용을 열어 볼 수 있어요.' },
 ];
 
 /** The public main page. */

@@ -570,7 +570,7 @@ impl Pc {
         match frame.payload {
             FramePayload::Arp(arp) => self.handle_arp(own, arp, &mut actions),
             FramePayload::Ipv4(pkt) if pkt.dst == own.ip => self.handle_ipv4(pkt, now, &mut actions),
-            FramePayload::Ipv4(_) | FramePayload::Bpdu(_) => {}
+            _ => {}
         }
         actions
     }

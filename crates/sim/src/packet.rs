@@ -7,6 +7,11 @@ use std::net::Ipv4Addr;
 pub const ETHERTYPE_IPV4: u16 = 0x0800;
 pub const ETHERTYPE_ARP: u16 = 0x0806;
 pub const ETHERTYPE_DOT1Q: u16 = 0x8100;
+/// IEEE slow protocols (LACP).
+pub const ETHERTYPE_SLOW: u16 = 0x8809;
+pub const HSRP_PORT: u16 = 1985;
+/// HSRP hellos go to "all routers" with TTL 1.
+pub const ALL_ROUTERS_IP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 2);
 pub const DEFAULT_TTL: u8 = 255;
 pub const DHCP_SERVER_PORT: u16 = 67;
 pub const DHCP_CLIENT_PORT: u16 = 68;
@@ -33,6 +38,82 @@ pub enum FramePayload {
     Ipv4(Ipv4Packet),
     /// Spanning tree bridge protocol data unit (802.3 + LLC, not EtherType).
     Bpdu(Bpdu),
+    /// Link aggregation control (EtherChannel negotiation).
+    Lacp(LacpPdu),
+}
+
+/// One side of an LACP conversation: who is talking about which port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LacpActor {
+    /// System id: the switch's base MAC.
+    pub system: MacAddr,
+    /// Key: the channel group number (ports with the same key may bundle).
+    pub key: u16,
+    pub port: u16,
+    /// `mode active` (sends on its own) rather than `passive`.
+    pub active: bool,
+    /// The port is in the bundle and passing traffic.
+    pub in_sync: bool,
+}
+
+/// A LACP data unit: the sender's view of itself and of its partner.
+#[derive(Clone, Debug)]
+pub struct LacpPdu {
+    pub actor: LacpActor,
+    /// What the sender last heard from us; `None` before it heard anything.
+    pub partner: Option<LacpActor>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HsrpState {
+    Init,
+    Listen,
+    Speak,
+    Standby,
+    Active,
+}
+
+impl HsrpState {
+    pub fn label(self) -> &'static str {
+        match self {
+            HsrpState::Init => "Init",
+            HsrpState::Listen => "Listen",
+            HsrpState::Speak => "Speak",
+            HsrpState::Standby => "Standby",
+            HsrpState::Active => "Active",
+        }
+    }
+
+    fn number(self) -> u8 {
+        match self {
+            HsrpState::Init => 0,
+            HsrpState::Listen => 2,
+            HsrpState::Speak => 4,
+            HsrpState::Standby => 8,
+            HsrpState::Active => 16,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HsrpOp {
+    Hello,
+    /// "I have higher priority and preempt: I am taking over."
+    Coup,
+    /// "I am no longer active."
+    Resign,
+}
+
+/// HSRP version 1 message (UDP 1985 to 224.0.0.2).
+#[derive(Clone, Debug)]
+pub struct HsrpMessage {
+    pub op: HsrpOp,
+    pub state: HsrpState,
+    pub hello_secs: u8,
+    pub hold_secs: u8,
+    pub priority: u8,
+    pub group: u8,
+    pub virtual_ip: Ipv4Addr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +178,7 @@ pub struct UdpDatagram {
 #[derive(Clone, Debug)]
 pub enum UdpData {
     Dhcp(DhcpMessage),
+    Hsrp(HsrpMessage),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,9 +273,11 @@ impl Frame {
         match &self.payload {
             FramePayload::Arp(_) => PacketKind::Arp,
             FramePayload::Bpdu(_) => PacketKind::Stp,
+            FramePayload::Lacp(_) => PacketKind::Lacp,
             FramePayload::Ipv4(p) => match p.payload {
                 IpPayload::Icmp(_) => PacketKind::Icmp,
                 IpPayload::Udp(UdpDatagram { data: UdpData::Dhcp(_), .. }) => PacketKind::Dhcp,
+                IpPayload::Udp(UdpDatagram { data: UdpData::Hsrp(_), .. }) => PacketKind::Hsrp,
             },
         }
     }
@@ -204,6 +288,7 @@ impl Frame {
             FramePayload::Arp(_) => Some(ETHERTYPE_ARP),
             FramePayload::Ipv4(_) => Some(ETHERTYPE_IPV4),
             FramePayload::Bpdu(_) => None,
+            FramePayload::Lacp(_) => Some(ETHERTYPE_SLOW),
         }
     }
 
@@ -224,7 +309,28 @@ impl Frame {
                     }
                     _ => format!("{} {} for {}", d.op.label(), d.your_ip, d.client_mac),
                 },
+                IpPayload::Udp(UdpDatagram { data: UdpData::Hsrp(h), .. }) => format!(
+                    "{} grp {} {} prio {} vip {} from {}",
+                    match h.op {
+                        HsrpOp::Hello => "Hello",
+                        HsrpOp::Coup => "Coup",
+                        HsrpOp::Resign => "Resign",
+                    },
+                    h.group,
+                    h.state.label(),
+                    h.priority,
+                    h.virtual_ip,
+                    p.src
+                ),
             },
+            FramePayload::Lacp(l) => format!(
+                "LACPDU {} key {} port {} {}{}",
+                l.actor.system,
+                l.actor.key,
+                l.actor.port,
+                if l.actor.active { "active" } else { "passive" },
+                if l.actor.in_sync { ", in sync" } else { "" }
+            ),
             FramePayload::Bpdu(b) => format!(
                 "{} root {} cost {}, {} port 128.{}",
                 if b.rstp { "RSTP" } else { "STP" },
@@ -294,9 +400,28 @@ impl Frame {
                             .field("Identifier", m.id)
                             .field("Sequence", m.seq),
                     ),
+                    IpPayload::Udp(UdpDatagram { src_port, dst_port, data: UdpData::Hsrp(h) }) => {
+                        layers.push(Layer::new("UDP").field("Source port", src_port).field("Destination port", dst_port));
+                        let op = match h.op {
+                            HsrpOp::Hello => "Hello (0)",
+                            HsrpOp::Coup => "Coup (1)",
+                            HsrpOp::Resign => "Resign (2)",
+                        };
+                        layers.push(
+                            Layer::new("HSRP")
+                                .field("Version", 0)
+                                .field("Op code", op)
+                                .field("State", format!("{} ({})", h.state.label(), h.state.number()))
+                                .field("Hello time", format!("{} s", h.hello_secs))
+                                .field("Hold time", format!("{} s", h.hold_secs))
+                                .field("Priority", h.priority)
+                                .field("Group", h.group)
+                                .field("Virtual IP", h.virtual_ip),
+                        );
+                    }
                     IpPayload::Udp(u) => {
                         layers.push(Layer::new("UDP").field("Source port", u.src_port).field("Destination port", u.dst_port));
-                        let UdpData::Dhcp(d) = &u.data;
+                        let UdpData::Dhcp(d) = &u.data else { return layers };
                         let opt = |ip: Option<Ipv4Addr>| ip.map(|i| i.to_string()).unwrap_or_else(|| "-".into());
                         layers.push(
                             Layer::new("DHCP")
@@ -342,6 +467,25 @@ impl Frame {
                         .field("Max age", 20)
                         .field("Hello time", 2)
                         .field("Forward delay", 15),
+                );
+            }
+            FramePayload::Lacp(l) => {
+                layers.push(Layer::new("Slow Protocols").field("Subtype", "0x01 (LACP)").field("Version", 1));
+                let describe = |a: &LacpActor| {
+                    format!(
+                        "system {} key {} port {} ({}, {})",
+                        a.system,
+                        a.key,
+                        a.port,
+                        if a.active { "active" } else { "passive" },
+                        if a.in_sync { "in sync" } else { "not in sync" }
+                    )
+                };
+                layers.push(
+                    Layer::new("LACP")
+                        .field("Actor", describe(&l.actor))
+                        .field("Partner", l.partner.as_ref().map(describe).unwrap_or_else(|| "(none yet)".into()))
+                        .field("Timeout", "long (90 s)"),
                 );
             }
         }

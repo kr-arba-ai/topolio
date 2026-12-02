@@ -62,10 +62,10 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
             패킷이 흐르는 걸 확인하세요</h2>
           <ul>
             <li>
-              <Icon name="check_circle" size={18} /> 라우터 · 스위치 · PC를 끌어다 놓기
+              <Icon name="check_circle" size={18} /> 라우터 · L2/L3 스위치 · PC를 끌어다 놓기
             </li>
             <li>
-              <Icon name="check_circle" size={18} /> VLAN, RSTP, DHCP까지 IOS 스타일 CLI
+              <Icon name="check_circle" size={18} /> VLAN, RSTP, LACP, HSRP까지 IOS 스타일 CLI
             </li>
             <li>
               <Icon name="check_circle" size={18} /> 작업공간에 자동 저장

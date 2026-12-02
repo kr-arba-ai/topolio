@@ -3,7 +3,12 @@ import type { DeviceKind } from '../api/protocol';
 /** How each device type looks and is described in the editor. */
 export const DEVICE_INFO: Record<DeviceKind, { icon: string; label: string; title: string }> = {
   router: { icon: 'router', label: '라우터', title: '라우터 NR-1000 (기가비트 이더넷 3포트)' },
-  switch: { icon: 'device_hub', label: '스위치', title: '스위치 NS-2400 (패스트 이더넷 24포트 + 기가비트 2포트)' },
+  l3_switch: {
+    icon: 'lan',
+    label: 'L3 스위치',
+    title: 'L3 스위치 NS-3600 (패스트 이더넷 24포트 + 기가비트 2포트, SVI·ip routing·HSRP·LACP)',
+  },
+  switch: { icon: 'device_hub', label: 'L2 스위치', title: 'L2 스위치 NS-2400 (패스트 이더넷 24포트 + 기가비트 2포트, VLAN·STP·LACP)' },
   pc: { icon: 'desktop_windows', label: 'PC', title: 'PC (패스트 이더넷 1포트)' },
 };
 

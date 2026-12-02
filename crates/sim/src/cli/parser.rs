@@ -76,6 +76,28 @@ pub enum Cmd {
     NoSwitchportAccessVlan,
     SwitchportTrunkNativeVlan,
     NoSwitchportTrunkNativeVlan,
+    // EtherChannel
+    ChannelGroupActive,
+    ChannelGroupPassive,
+    ChannelGroupOn,
+    NoChannelGroup,
+    InterfacePortChannel,
+    NoInterfacePortChannel,
+    ShowEtherchannelSummary,
+    ShowLacpNeighbor,
+    // layer 3 switch
+    IpRouting,
+    NoIpRouting,
+    InterfaceVlan,
+    NoInterfaceVlan,
+    // HSRP
+    StandbyIp,
+    StandbyPriority,
+    StandbyPreempt,
+    NoStandbyPreempt,
+    NoStandby,
+    ShowStandby,
+    ShowStandbyBrief,
 }
 
 /// One token of a command pattern. The `&str`s are `?` help texts.
@@ -91,6 +113,10 @@ pub enum Tok {
     SubIface,
     /// Swallows the rest of the line (e.g. `description`).
     Line(&'static str),
+    /// A logical interface written as one word: `vlan10`, `Vlan10`,
+    /// `po1`, `Port-channel1` (the lowercase full name and number range).
+    /// The two-word form (`vlan 10`) is a separate keyword spec.
+    Named(&'static str, u32, u32),
 }
 
 impl Tok {
@@ -102,6 +128,10 @@ impl Tok {
             kinds.sort_unstable();
             kinds.dedup();
             return kinds.into_iter().map(|k| (k.to_string(), iface_kind_help(k).to_string())).collect();
+        }
+        if let Tok::Named(..) = self {
+            // The keyword spec next to it already shows up in help.
+            return Vec::new();
         }
         vec![self.help_entry()]
     }
@@ -115,6 +145,7 @@ impl Tok {
             Tok::SubIface => ("GigabitEthernet", "GigabitEthernet IEEE 802.3z"),
             Tok::Iface => ("GigabitEthernet", iface_kind_help("GigabitEthernet")),
             Tok::Line(h) => ("LINE", h),
+            Tok::Named(name, ..) => (name, "Interface"),
         };
         (name.to_string(), help.to_string())
     }
@@ -290,28 +321,108 @@ static DHCP_CONFIG: &[Spec] = &[
 static ROUTER_GLOBAL: &[Spec] = &[
     spec(Cmd::InterfaceSub, &[SELECT_IFACE, SubIface]),
     spec(Cmd::NoInterfaceSub, &[NO, SELECT_IFACE, SubIface]),
-    spec(Cmd::IpDhcpPool, &[IP_DHCP[0], IP_DHCP[1], POOL, Word("Pool name")]),
-    spec(Cmd::NoIpDhcpPool, &[NO, IP_DHCP[0], IP_DHCP[1], POOL, Word("Pool name")]),
-    spec(Cmd::IpDhcpExcluded, &[IP_DHCP[0], IP_DHCP[1], EXCLUDED, Ip("Low IP address")]),
-    spec(Cmd::IpDhcpExcluded, &[IP_DHCP[0], IP_DHCP[1], EXCLUDED, Ip("Low IP address"), Ip("High IP address")]),
-    spec(Cmd::NoIpDhcpExcluded, &[NO, IP_DHCP[0], IP_DHCP[1], EXCLUDED, Ip("Low IP address")]),
-    spec(Cmd::NoIpDhcpExcluded, &[NO, IP_DHCP[0], IP_DHCP[1], EXCLUDED, Ip("Low IP address"), Ip("High IP address")]),
-    spec(
-        Cmd::IpRoute,
-        &[IP_ROUTE[0], IP_ROUTE[1], Ip("Destination prefix"), Ip("Destination prefix mask"), Ip("Forwarding router's address")],
-    ),
     spec(
         Cmd::IpRoute,
         &[IP_ROUTE[0], IP_ROUTE[1], Ip("Destination prefix"), Ip("Destination prefix mask"), Iface],
     ),
     spec(
         Cmd::NoIpRoute,
-        &[NO, IP_ROUTE[0], IP_ROUTE[1], Ip("Destination prefix"), Ip("Destination prefix mask"), Ip("Forwarding router's address")],
+        &[NO, IP_ROUTE[0], IP_ROUTE[1], Ip("Destination prefix"), Ip("Destination prefix mask"), Iface],
+    ),
+];
+
+/// DHCP server, on routers and layer 3 switches.
+static DHCP_GLOBAL: &[Spec] = &[
+    spec(Cmd::IpDhcpPool, &[IP_DHCP[0], IP_DHCP[1], POOL, Word("Pool name")]),
+    spec(Cmd::NoIpDhcpPool, &[NO, IP_DHCP[0], IP_DHCP[1], POOL, Word("Pool name")]),
+    spec(Cmd::IpDhcpExcluded, &[IP_DHCP[0], IP_DHCP[1], EXCLUDED, Ip("Low IP address")]),
+    spec(Cmd::IpDhcpExcluded, &[IP_DHCP[0], IP_DHCP[1], EXCLUDED, Ip("Low IP address"), Ip("High IP address")]),
+    spec(Cmd::NoIpDhcpExcluded, &[NO, IP_DHCP[0], IP_DHCP[1], EXCLUDED, Ip("Low IP address")]),
+    spec(Cmd::NoIpDhcpExcluded, &[NO, IP_DHCP[0], IP_DHCP[1], EXCLUDED, Ip("Low IP address"), Ip("High IP address")]),
+];
+
+/// Static routes to a next hop, on routers and layer 3 switches.
+static ROUTE_NEXT_HOP: &[Spec] = &[
+    spec(
+        Cmd::IpRoute,
+        &[IP_ROUTE[0], IP_ROUTE[1], Ip("Destination prefix"), Ip("Destination prefix mask"), Ip("Forwarding router's address")],
     ),
     spec(
         Cmd::NoIpRoute,
-        &[NO, IP_ROUTE[0], IP_ROUTE[1], Ip("Destination prefix"), Ip("Destination prefix mask"), Iface],
+        &[NO, IP_ROUTE[0], IP_ROUTE[1], Ip("Destination prefix"), Ip("Destination prefix mask"), Ip("Forwarding router's address")],
     ),
+];
+
+const PORT_CHANNEL: Tok = Kw("port-channel", "Ethernet Channel of interfaces");
+const PO_NUMBER: Tok = Num(1, 64, "Port-channel interface number");
+const PO_NAMED: Tok = Named("port-channel", 1, 64);
+const SVI_VLAN: Tok = Kw("vlan", "Catalyst Vlans");
+const SVI_NAMED: Tok = Named("vlan", 1, 4094);
+
+static PORT_CHANNEL_GLOBAL: &[Spec] = &[
+    spec(Cmd::InterfacePortChannel, &[SELECT_IFACE, PORT_CHANNEL, PO_NUMBER]),
+    spec(Cmd::InterfacePortChannel, &[SELECT_IFACE, PO_NAMED]),
+    spec(Cmd::NoInterfacePortChannel, &[NO, SELECT_IFACE, PORT_CHANNEL, PO_NUMBER]),
+    spec(Cmd::NoInterfacePortChannel, &[NO, SELECT_IFACE, PO_NAMED]),
+];
+
+static L3_GLOBAL: &[Spec] = &[
+    spec(Cmd::IpRouting, &[IP_ROUTE[0], Kw("routing", "Enable IP routing")]),
+    spec(Cmd::NoIpRouting, &[NO, IP_ROUTE[0], Kw("routing", "Enable IP routing")]),
+    spec(Cmd::InterfaceVlan, &[SELECT_IFACE, SVI_VLAN, VLAN_ID]),
+    spec(Cmd::InterfaceVlan, &[SELECT_IFACE, SVI_NAMED]),
+    spec(Cmd::NoInterfaceVlan, &[NO, SELECT_IFACE, SVI_VLAN, VLAN_ID]),
+    spec(Cmd::NoInterfaceVlan, &[NO, SELECT_IFACE, SVI_NAMED]),
+];
+
+const CHANNEL_GROUP: Tok = Kw("channel-group", "Etherchannel/port bundling configuration");
+const CHANNEL_NUMBER: Tok = Num(1, 64, "Channel group number");
+const CHANNEL_MODE: Tok = Kw("mode", "Etherchannel Mode of the interface");
+
+static CHANNEL_INTERFACE: &[Spec] = &[
+    spec(
+        Cmd::ChannelGroupActive,
+        &[CHANNEL_GROUP, CHANNEL_NUMBER, CHANNEL_MODE, Kw("active", "Enable LACP unconditionally")],
+    ),
+    spec(
+        Cmd::ChannelGroupPassive,
+        &[CHANNEL_GROUP, CHANNEL_NUMBER, CHANNEL_MODE, Kw("passive", "Enable LACP only if a LACP device is detected")],
+    ),
+    spec(Cmd::ChannelGroupOn, &[CHANNEL_GROUP, CHANNEL_NUMBER, CHANNEL_MODE, Kw("on", "Enable Etherchannel only")]),
+    spec(Cmd::NoChannelGroup, &[NO, CHANNEL_GROUP]),
+];
+
+static CHANNEL_EXEC: &[Spec] = &[
+    spec(
+        Cmd::ShowEtherchannelSummary,
+        &[SHOW, Kw("etherchannel", "EtherChannel information"), Kw("summary", "One-line summary per channel-group")],
+    ),
+    spec(Cmd::ShowLacpNeighbor, &[SHOW, Kw("lacp", "LACP information"), Kw("neighbor", "Display LACP neighbor information")]),
+];
+
+const STANDBY: Tok = Kw("standby", "HSRP interface configuration commands");
+const STANDBY_GROUP: Tok = Num(0, 255, "group number");
+const PREEMPT: Tok = Kw("preempt", "Overthrow lower priority Active routers");
+
+static HSRP_INTERFACE: &[Spec] = &[
+    spec(
+        Cmd::StandbyIp,
+        &[STANDBY, STANDBY_GROUP, Kw("ip", "Enable HSRP and set the virtual IP address"), Ip("Virtual IP address")],
+    ),
+    spec(
+        Cmd::StandbyPriority,
+        &[STANDBY, STANDBY_GROUP, Kw("priority", "Priority level"), Num(0, 255, "Priority value")],
+    ),
+    spec(Cmd::StandbyPreempt, &[STANDBY, STANDBY_GROUP, PREEMPT]),
+    spec(Cmd::NoStandbyPreempt, &[NO, STANDBY, STANDBY_GROUP, PREEMPT]),
+    spec(Cmd::NoStandby, &[NO, STANDBY, STANDBY_GROUP]),
+];
+
+const SHOW_STANDBY: Tok = Kw("standby", "Hot standby protocol information");
+
+static STANDBY_EXEC: &[Spec] = &[
+    spec(Cmd::ShowStandby, &[SHOW, SHOW_STANDBY]),
+    spec(Cmd::ShowStandbyBrief, &[SHOW, SHOW_STANDBY, Kw("brief", "Brief output")]),
 ];
 
 const SWITCHPORT: Tok = Kw("switchport", "Set switching mode characteristics");
@@ -330,15 +441,17 @@ static SWITCH_INTERFACE: &[Spec] = &[
     spec(Cmd::NoSwitchportTrunkNativeVlan, &[NO, SWITCHPORT, TRUNK, NATIVE, Kw("vlan", "Set native VLAN when interface is in trunking mode")]),
 ];
 
-static ROUTER_INTERFACE: &[Spec] = &[
-    spec(
-        Cmd::Encapsulation,
-        &[
-            Kw("encapsulation", "Set encapsulation type for an interface"),
-            Kw("dot1q", "IEEE 802.1Q Virtual LAN"),
-            Num(1, 4094, "IEEE 802.1Q VLAN ID"),
-        ],
-    ),
+static ROUTER_INTERFACE: &[Spec] = &[spec(
+    Cmd::Encapsulation,
+    &[
+        Kw("encapsulation", "Set encapsulation type for an interface"),
+        Kw("dot1q", "IEEE 802.1Q Virtual LAN"),
+        Num(1, 4094, "IEEE 802.1Q VLAN ID"),
+    ],
+)];
+
+/// Addressing of a routed interface (router ports, SVIs).
+static IP_INTERFACE: &[Spec] = &[
     spec(Cmd::IpAddress, &[IF_IP_ADDRESS[0], IF_IP_ADDRESS[1], Ip("IP address"), Ip("IP subnet mask")]),
     spec(Cmd::NoIpAddress, &[NO, IF_IP_ADDRESS[0], IF_IP_ADDRESS[1]]),
 ];
@@ -360,17 +473,33 @@ static INTERFACE_COMMON: &[Spec] = &[
 pub fn specs_for(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
     use Platform::*;
     let groups: &[&'static [Spec]] = match (platform, mode) {
-        (Router, CliMode::UserExec) => &[EXEC_COMMON, ROUTER_EXEC],
-        (Router, CliMode::PrivExec) => &[EXEC_COMMON, ROUTER_EXEC, PRIV_ONLY, ROUTER_PRIV],
-        (Router, CliMode::GlobalConfig) => &[GLOBAL_COMMON, ROUTER_GLOBAL],
-        (Router, CliMode::InterfaceConfig(_)) => &[ROUTER_INTERFACE, INTERFACE_COMMON],
-        (Router, CliMode::DhcpConfig(_)) => &[DHCP_CONFIG],
-        (Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC],
-        (Switch, CliMode::PrivExec) => &[EXEC_COMMON, SWITCH_EXEC, PRIV_ONLY, SWITCH_PRIV],
-        (Switch, CliMode::GlobalConfig) => &[GLOBAL_COMMON, SWITCH_GLOBAL],
-        (Switch, CliMode::InterfaceConfig(_)) => &[SWITCH_INTERFACE, INTERFACE_COMMON],
-        (Switch, CliMode::VlanConfig(_)) => &[VLAN_CONFIG],
-        (Router, CliMode::VlanConfig(_)) | (Switch, CliMode::DhcpConfig(_)) => &[],
+        (Router, CliMode::UserExec) => &[EXEC_COMMON, ROUTER_EXEC, STANDBY_EXEC],
+        (Router, CliMode::PrivExec) => &[EXEC_COMMON, ROUTER_EXEC, STANDBY_EXEC, PRIV_ONLY, ROUTER_PRIV],
+        (Router, CliMode::GlobalConfig) => &[GLOBAL_COMMON, ROUTER_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL],
+        (Router, CliMode::InterfaceConfig(_)) => &[ROUTER_INTERFACE, IP_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON],
+        (Router, CliMode::DhcpConfig(_)) | (L3Switch, CliMode::DhcpConfig(_)) => &[DHCP_CONFIG],
+        (Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC],
+        (Switch, CliMode::PrivExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, PRIV_ONLY, SWITCH_PRIV],
+        (Switch, CliMode::GlobalConfig) => &[GLOBAL_COMMON, SWITCH_GLOBAL, PORT_CHANNEL_GLOBAL],
+        (Switch | L3Switch, CliMode::InterfaceConfig(_)) => &[SWITCH_INTERFACE, CHANNEL_INTERFACE, INTERFACE_COMMON],
+        (Switch | L3Switch, CliMode::PortChannelConfig(_)) => &[SWITCH_INTERFACE, INTERFACE_COMMON],
+        (Switch | L3Switch, CliMode::VlanConfig(_)) => &[VLAN_CONFIG],
+        (L3Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, ROUTER_EXEC, STANDBY_EXEC],
+        (L3Switch, CliMode::PrivExec) => &[
+            EXEC_COMMON,
+            SWITCH_EXEC,
+            CHANNEL_EXEC,
+            ROUTER_EXEC,
+            STANDBY_EXEC,
+            PRIV_ONLY,
+            SWITCH_PRIV,
+            ROUTER_PRIV,
+        ],
+        (L3Switch, CliMode::GlobalConfig) => {
+            &[GLOBAL_COMMON, SWITCH_GLOBAL, PORT_CHANNEL_GLOBAL, L3_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL]
+        }
+        (L3Switch, CliMode::SviConfig(_)) => &[IP_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON],
+        _ => &[],
     };
     groups.iter().flat_map(|g| g.iter()).collect()
 }
@@ -470,6 +599,15 @@ fn accept(tok: &Tok, text: &str, rest_of_line: &str, ports: &[Interface]) -> Opt
             Some(Arg::SubIface(parent, number))
         }
         Tok::Line(_) => Some(Arg::Line(rest_of_line.trim_end().to_string())),
+        Tok::Named(name, min, max) => {
+            let at = text.find(|c: char| c.is_ascii_digit())?;
+            let (word, number) = text.split_at(at);
+            let word = word.to_ascii_lowercase();
+            if word.is_empty() || !name.starts_with(&word) {
+                return None;
+            }
+            number.parse().ok().filter(|n| (*min..=*max).contains(n)).map(Arg::Num)
+        }
     }
 }
 
@@ -674,7 +812,7 @@ mod tests {
         let parsed = parse(&specs, &tokenize("int fa 0/1"), "int fa 0/1", &ports).unwrap();
         assert_eq!(parsed.args, vec![Arg::Iface(0)]);
         let h = help(&specs, "interface ", &ports).unwrap();
-        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["FastEthernet", "GigabitEthernet"]);
+        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["FastEthernet", "GigabitEthernet", "port-channel"]);
         // Routing commands don't exist on a switch.
         assert!(parse(&specs, &tokenize("ip route"), "ip route", &ports).is_err());
         let exec = specs_for(Platform::Switch, CliMode::UserExec);

@@ -33,6 +33,20 @@ cargo run --release
 - 작업공간은 사용자별입니다. 서버가 모든 작업공간 API와 웹소켓 접속에서 소유자를 확인하므로
   다른 사람의 작업공간은 주소를 알아도 열리지 않습니다(404).
 - 로그인은 HttpOnly 쿠키 `netsim_session`(30일)이고 비밀번호는 Argon2로 해시해 저장합니다.
+- SNS 로그인(OAuth 2.0, 인가 코드 + PKCE) 구조가 준비되어 있습니다. Google·카카오·네이버·GitHub는
+  각 개발자 콘솔에서 받은 키만 넣으면 로그인 화면에 버튼이 생깁니다.
+  ```bash
+  NETSIM_PUBLIC_URL=https://내도메인        # 기본값 http://<NETSIM_ADDR>
+  NETSIM_OAUTH_KAKAO_CLIENT_ID=...          # GOOGLE / KAKAO / NAVER / GITHUB
+  NETSIM_OAUTH_KAKAO_CLIENT_SECRET=...
+  ```
+  제공자에 등록할 Redirect URI는 `<NETSIM_PUBLIC_URL>/api/auth/oauth/<kakao|google|naver|github>/callback`입니다.
+  처음 SNS로 로그인하면 계정이 새로 만들어지고(`kakao_3f9a1c` 같은 아이디, 비밀번호 없음),
+  이미 로그인한 상태에서 SNS 로그인을 하면 그 계정에 연결됩니다. 연결 정보는 DB의 `identities` 테이블에 있습니다.
+  다른 제공자를 추가하려면 `crates/server/src/oauth.rs`의 `PRESETS`에 한 줄 추가하면 됩니다.
+  실제 키 없이 흐름을 시험하려면 `tools/fake_oauth.py`(가짜 제공자, 127.0.0.1:8091)를 띄우고
+  `NETSIM_OAUTH_GOOGLE_AUTH_URL=http://127.0.0.1:8091/google/authorize` 처럼 `_AUTH_URL`, `_TOKEN_URL`,
+  `_USERINFO_URL`을 바꿔 주면 됩니다(클라이언트 시크릿은 `secret`).
 - 시뮬레이션은 누군가 편집 화면을 열 때만 돌아갑니다. 마지막 탭이 닫히고 30초가 지나면
   저장 후 메모리에서 내립니다.
 
@@ -59,6 +73,7 @@ crates/server   axum 서버
   domain.rs       사용자 → 워크스페이스 → 토폴로지 식별자
   db.rs           계정·로그인 세션·작업공간 (Database 트레이트 + SQLite 구현)
   auth.rs         세션 쿠키 → 현재 사용자
+  oauth.rs        SNS 로그인(OAuth 2.0): 제공자 설정, PKCE, 토큰 교환, 프로필 읽기
   store.rs        저장소 인터페이스 + JSON 파일 구현
   session.rs      열려 있는 토폴로지 1개 = 세션 1개, 시계 구동·브로드캐스트·자동 저장
   protocol.rs     웹소켓 메시지 정의

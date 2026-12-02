@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
-import { ApiError, api } from '../api/rest';
+import { ApiError, api, type AuthProvider } from '../api/rest';
 import { Icon } from '../components/Icon';
 import { Brand } from '../components/SiteParts';
 import { useSession } from '../store/session';
@@ -22,8 +22,15 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // A failed SNS login comes back as /login?error=...
+  const [params] = useSearchParams();
+  const [error, setError] = useState<string | null>(params.get('error'));
   const [busy, setBusy] = useState(false);
+  const [providers, setProviders] = useState<AuthProvider[]>([]);
+
+  useEffect(() => {
+    api.providers().then(setProviders, () => setProviders([]));
+  }, []);
 
   if (user) return <Navigate to={next} replace />;
 
@@ -128,6 +135,26 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
           <button type="submit" className="sbtn sbtn-primary sbtn-block sbtn-lg" disabled={busy || !username || !password}>
             {busy ? '잠시만요…' : signup ? '가입하고 시작하기' : '로그인'}
           </button>
+
+          {providers.length > 0 && (
+            <>
+              <div className="auth-divider">
+                <span>또는</span>
+              </div>
+              <div className="auth-sns">
+                {providers.map((p) => (
+                  // A full page load: the server redirects to the provider.
+                  <a
+                    key={p.id}
+                    className={`sbtn sbtn-outline sbtn-block sns-${p.id}`}
+                    href={`/api/auth/oauth/${encodeURIComponent(p.id)}/start?next=${encodeURIComponent(next)}`}
+                  >
+                    {p.name}로 계속하기
+                  </a>
+                ))}
+              </div>
+            </>
+          )}
 
           <p className="auth-switch muted">
             {signup ? '이미 계정이 있나요? ' : '처음이신가요? '}

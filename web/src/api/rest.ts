@@ -2,6 +2,12 @@
 
 import type { User } from './protocol';
 
+/** An SNS login the server has a client id for. */
+export interface AuthProvider {
+  id: string;
+  name: string;
+}
+
 export interface Workspace {
   id: string;
   name: string;
@@ -44,6 +50,7 @@ export const api = {
   signup: (username: string, password: string, display_name: string) =>
     request<User>('POST', '/api/auth/signup', { username, password, display_name }),
   logout: () => request<void>('POST', '/api/auth/logout'),
+  providers: () => request<AuthProvider[]>('GET', '/api/auth/providers'),
   workspaces: () => request<Workspace[]>('GET', '/api/workspaces'),
   createWorkspace: (name: string) => request<Workspace>('POST', '/api/workspaces', { name }),
   workspace: (id: string) => request<Workspace>('GET', `/api/workspaces/${encodeURIComponent(id)}`),

@@ -1,6 +1,9 @@
 //! NetSim server.
 //!
 //! * `POST /api/auth/login`, `/api/auth/signup`, `/api/auth/logout`
+//! * `GET  /api/auth/providers`                       configured SNS logins
+//! * `GET  /api/auth/oauth/{provider}/start?next=`    go to the provider
+//! * `GET  /api/auth/oauth/{provider}/callback`       back from the provider
 //! * `GET  /api/me`                                   current user
 //! * `GET  /api/workspaces`, `POST /api/workspaces`   the user's workspaces
 //! * `GET  /api/workspaces/{ws}`                      one workspace
@@ -14,21 +17,26 @@
 //! * `NETSIM_DATA_DIR` where topologies are saved, default `./data`
 //! * `NETSIM_DB`       SQLite file with accounts and workspaces,
 //!   default `<data dir>/netsim.db` (test accounts user1..user10 / 1234)
+//! * `NETSIM_PUBLIC_URL` address browsers use, for SNS login callbacks,
+//!   default `http://<NETSIM_ADDR>`
+//! * `NETSIM_OAUTH_<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET` turn on an SNS
+//!   login (GOOGLE, KAKAO, NAVER, GITHUB); see `oauth.rs`
 
 mod auth;
 mod db;
 mod domain;
+mod oauth;
 mod protocol;
 mod session;
 mod store;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use db::{Database, DbError, SqliteDb};
+use db::{Database, DbError, OAuthState, SqliteDb};
 use domain::{Slug, TopologyKey, User};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{ClientMsg, ServerMsg};
@@ -42,6 +50,7 @@ use tower_http::services::{ServeDir, ServeFile};
 struct App {
     sessions: Arc<Sessions>,
     db: Arc<dyn Database>,
+    oauth: Arc<oauth::Providers>,
 }
 
 #[tokio::main]
@@ -60,7 +69,12 @@ async fn main() {
 
     let db = SqliteDb::open(std::path::Path::new(&db_path)).expect("cannot open the database");
     let store = Arc::new(store::FileStore::new(data_dir));
-    let app = App { sessions: Arc::new(Sessions::new(store)), db: Arc::new(db) };
+    let public_url = std::env::var("NETSIM_PUBLIC_URL").unwrap_or_else(|_| format!("http://{addr}"));
+    let oauth = oauth::Providers::from_env(&public_url);
+    for p in oauth.list() {
+        tracing::info!("SNS login enabled: {} ({public_url}/api/auth/oauth/{}/callback)", p.name, p.id);
+    }
+    let app = App { sessions: Arc::new(Sessions::new(store)), db: Arc::new(db), oauth: Arc::new(oauth) };
 
     // Unknown paths fall back to index.html so client-side routes work.
     let client = ServeDir::new(&web_dir).fallback(ServeFile::new(format!("{web_dir}/index.html")));
@@ -69,6 +83,9 @@ async fn main() {
         .route("/api/auth/login", post(login))
         .route("/api/auth/signup", post(signup))
         .route("/api/auth/logout", post(logout))
+        .route("/api/auth/providers", get(oauth_providers))
+        .route("/api/auth/oauth/{provider}/start", get(oauth_start))
+        .route("/api/auth/oauth/{provider}/callback", get(oauth_callback))
         .route("/api/me", get(me))
         .route("/api/workspaces", get(list_workspaces).post(create_workspace))
         .route("/api/workspaces/{ws}", get(get_workspace))
@@ -177,6 +194,97 @@ async fn me(State(app): State<App>, headers: HeaderMap) -> Response {
         Ok(user) => Json(user).into_response(),
         Err(r) => r,
     }
+}
+
+// ----- SNS login (OAuth 2.0) -------------------------------------------------
+
+async fn oauth_providers(State(app): State<App>) -> Response {
+    Json(app.oauth.list()).into_response()
+}
+
+#[derive(Deserialize)]
+struct StartQuery {
+    next: Option<String>,
+}
+
+/// Sends the browser to the provider's login page.
+async fn oauth_start(State(app): State<App>, Path(provider): Path<String>, Query(q): Query<StartQuery>) -> Response {
+    let Some(p) = app.oauth.get(&provider) else {
+        return login_failed("사용할 수 없는 로그인 방식입니다.");
+    };
+    let pkce = oauth::Pkce::new();
+    let state = OAuthState {
+        state: oauth::random_string(),
+        provider: p.id.to_string(),
+        verifier: pkce.verifier.clone(),
+        next: oauth::safe_next(q.next.as_deref()),
+    };
+    if let Err(e) = app.db.save_oauth_state(&state) {
+        tracing::error!("{e}");
+        return login_failed("로그인을 시작하지 못했습니다.");
+    }
+    Redirect::to(&p.authorize_url(&state.state, &pkce)).into_response()
+}
+
+#[derive(Deserialize)]
+struct CallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    /// Set when the user cancelled or the provider refused.
+    error: Option<String>,
+}
+
+/// The provider sends the browser back here. Logs in the linked account,
+/// links the identity to the user who is already logged in, or creates a
+/// new account on a first SNS login.
+async fn oauth_callback(
+    State(app): State<App>,
+    Path(provider): Path<String>,
+    Query(q): Query<CallbackQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let saved = match q.state.as_deref().map(|s| app.db.take_oauth_state(s)) {
+        Some(Ok(Some(saved))) if saved.provider == provider => saved,
+        Some(Err(e)) => return db_error(e),
+        _ => return login_failed("로그인 요청이 만료되었거나 올바르지 않습니다. 다시 시도해 주세요."),
+    };
+    if q.error.is_some() {
+        return login_failed("SNS 로그인이 취소되었습니다.");
+    }
+    let (Some(p), Some(code)) = (app.oauth.get(&provider), q.code) else {
+        return login_failed("SNS 로그인에 실패했습니다.");
+    };
+    let identity = match p.fetch_identity(app.oauth.http(), &code, &saved.verifier).await {
+        Ok(identity) => identity,
+        Err(e) => {
+            tracing::warn!("{} login failed: {e}", p.id);
+            return login_failed(&format!("{} 로그인에 실패했습니다.", p.name));
+        }
+    };
+
+    let user = match auth::current_user(app.db.as_ref(), &headers) {
+        Some(user) => app.db.link_identity(&user, &identity).map(|_| user),
+        None => match app.db.identity_user(&identity.provider, &identity.subject) {
+            Ok(Some(user)) => Ok(user),
+            Ok(None) => app.db.create_identity_user(&identity),
+            Err(e) => Err(e),
+        },
+    };
+    let user = match user {
+        Ok(user) => user,
+        Err(DbError::IdentityTaken) => return login_failed(&DbError::IdentityTaken.to_string()),
+        Err(e) => return db_error(e),
+    };
+    match app.db.create_session(&user) {
+        Ok(token) => ([(header::SET_COOKIE, auth::login_cookie(&token))], Redirect::to(&saved.next)).into_response(),
+        Err(e) => db_error(e),
+    }
+}
+
+/// Back to the login page with a message it shows.
+fn login_failed(message: &str) -> Response {
+    let url = reqwest::Url::parse_with_params("http://x/login", [("error", message)]).expect("valid url");
+    Redirect::to(&format!("/login?{}", url.query().unwrap_or_default())).into_response()
 }
 
 // ----- workspaces -------------------------------------------------------------

@@ -7,8 +7,14 @@
 //!
 //! Topologies themselves stay in [`crate::store`]; the database only knows
 //! which workspaces exist and who owns them.
+//!
+//! SNS logins (see [`crate::oauth`]) are rows in `identities`, linking a
+//! provider's user id to a local account. An account made by an SNS login
+//! has no password (an empty hash never matches), so it can only log in
+//! through its provider.
 
 use crate::domain::{Slug, User, WorkspaceId};
+use crate::oauth::ExternalIdentity;
 use argon2::password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
 use rand::Rng;
@@ -32,6 +38,8 @@ pub type DbResult<T> = Result<T, DbError>;
 pub enum DbError {
     /// Sign-up with a username that is already in use.
     UsernameTaken,
+    /// The SNS account is already linked to a different user.
+    IdentityTaken,
     Other(String),
 }
 
@@ -39,6 +47,7 @@ impl std::fmt::Display for DbError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DbError::UsernameTaken => f.write_str("이미 사용 중인 아이디입니다."),
+            DbError::IdentityTaken => f.write_str("이 SNS 계정은 이미 다른 사용자에게 연결되어 있습니다."),
             DbError::Other(e) => write!(f, "데이터베이스 오류: {e}"),
         }
     }
@@ -58,6 +67,20 @@ pub struct Workspace {
     pub created_at: u64,
 }
 
+/// A login started at a provider and not yet come back (CSRF `state` and
+/// PKCE verifier).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OAuthState {
+    pub state: String,
+    pub provider: String,
+    pub verifier: String,
+    /// Where to go after logging in.
+    pub next: String,
+}
+
+/// How long the user has to finish logging in at the provider.
+const OAUTH_STATE_SECS: u64 = 10 * 60;
+
 pub trait Database: Send + Sync {
     /// The user if the username exists and the password matches.
     fn check_login(&self, username: &str, password: &str) -> DbResult<Option<User>>;
@@ -72,6 +95,18 @@ pub trait Database: Send + Sync {
     fn create_workspace(&self, user: &User, name: &str) -> DbResult<Workspace>;
     /// The workspace if it exists and the user may open it.
     fn workspace(&self, user: &User, id: &WorkspaceId) -> DbResult<Option<Workspace>>;
+
+    /// Remembers a login sent to a provider.
+    fn save_oauth_state(&self, state: &OAuthState) -> DbResult<()>;
+    /// Removes and returns it when the provider sends the user back
+    /// (each state works once, and only for a few minutes).
+    fn take_oauth_state(&self, state: &str) -> DbResult<Option<OAuthState>>;
+    /// The account linked to this SNS identity.
+    fn identity_user(&self, provider: &str, subject: &str) -> DbResult<Option<User>>;
+    /// Links an SNS identity to an existing account.
+    fn link_identity(&self, user: &User, identity: &ExternalIdentity) -> DbResult<()>;
+    /// A new password-less account for a first SNS login, already linked.
+    fn create_identity_user(&self, identity: &ExternalIdentity) -> DbResult<User>;
 }
 
 pub struct SqliteDb {
@@ -104,6 +139,21 @@ impl SqliteDb {
                  owner      TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
                  name       TEXT NOT NULL,
                  created_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS identities (
+                 provider   TEXT NOT NULL,
+                 subject    TEXT NOT NULL,
+                 username   TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+                 email      TEXT,
+                 created_at INTEGER NOT NULL,
+                 PRIMARY KEY (provider, subject)
+             );
+             CREATE TABLE IF NOT EXISTS oauth_states (
+                 state      TEXT PRIMARY KEY,
+                 provider   TEXT NOT NULL,
+                 verifier   TEXT NOT NULL,
+                 next       TEXT NOT NULL,
+                 expires_at INTEGER NOT NULL
              );",
         )?;
         let db = SqliteDb { conn: Mutex::new(conn) };
@@ -257,6 +307,99 @@ impl Database for SqliteDb {
             .optional()?;
         Ok(row.map(|(name, created_at)| Workspace { id: id.clone(), name, created_at }))
     }
+
+    fn save_oauth_state(&self, s: &OAuthState) -> DbResult<()> {
+        let conn = self.conn();
+        conn.execute("DELETE FROM oauth_states WHERE expires_at < ?1", [now()])?;
+        conn.execute(
+            "INSERT INTO oauth_states (state, provider, verifier, next, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![s.state, s.provider, s.verifier, s.next, now() + OAUTH_STATE_SECS],
+        )?;
+        Ok(())
+    }
+
+    fn take_oauth_state(&self, state: &str) -> DbResult<Option<OAuthState>> {
+        let conn = self.conn();
+        let row: Option<(String, String, String, u64)> = conn
+            .query_row(
+                "SELECT provider, verifier, next, expires_at FROM oauth_states WHERE state = ?1",
+                [state],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        conn.execute("DELETE FROM oauth_states WHERE state = ?1", [state])?;
+        Ok(row.filter(|r| r.3 >= now()).map(|(provider, verifier, next, _)| OAuthState {
+            state: state.to_string(),
+            provider,
+            verifier,
+            next,
+        }))
+    }
+
+    fn identity_user(&self, provider: &str, subject: &str) -> DbResult<Option<User>> {
+        let row: Option<(String, String)> = self
+            .conn()
+            .query_row(
+                "SELECT u.username, u.display_name FROM identities i JOIN users u ON u.username = i.username
+                 WHERE i.provider = ?1 AND i.subject = ?2",
+                params![provider, subject],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(name, display)| user_from(name, display)))
+    }
+
+    fn link_identity(&self, user: &User, identity: &ExternalIdentity) -> DbResult<()> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT OR IGNORE INTO identities (provider, subject, username, email, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![identity.provider, identity.subject, user.id.as_str(), identity.email, now()],
+        )?;
+        let owner: String = conn.query_row(
+            "SELECT username FROM identities WHERE provider = ?1 AND subject = ?2",
+            params![identity.provider, identity.subject],
+            |r| r.get(0),
+        )?;
+        if owner == user.id.as_str() {
+            Ok(())
+        } else {
+            Err(DbError::IdentityTaken)
+        }
+    }
+
+    fn create_identity_user(&self, identity: &ExternalIdentity) -> DbResult<User> {
+        let display_name: String = identity
+            .name
+            .clone()
+            .or_else(|| identity.email.as_ref().and_then(|e| e.split('@').next().map(str::to_string)))
+            .unwrap_or_else(|| format!("{} 사용자", identity.provider))
+            .chars()
+            .take(40)
+            .collect();
+        // A username nobody would type: provider plus random hex, e.g. kakao_3f9a1c.
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let user = loop {
+            let username = Slug::parse(&format!("{}_{}", identity.provider, &random_token()[..6])).expect("valid slug");
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO users (username, display_name, password_hash, created_at) VALUES (?1, ?2, '', ?3)",
+                params![username.as_str(), display_name, now()],
+            )?;
+            if inserted == 1 {
+                break User { id: username, display_name: display_name.clone() };
+            }
+        };
+        tx.execute(
+            "INSERT INTO identities (provider, subject, username, email, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![identity.provider, identity.subject, user.id.as_str(), identity.email, now()],
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => DbError::IdentityTaken,
+            e => e.into(),
+        })?;
+        tx.commit()?;
+        Ok(user)
+    }
 }
 
 #[cfg(test)]
@@ -290,6 +433,32 @@ mod tests {
         let name = Slug::parse("newbie").unwrap();
         db.create_user(&name, "New", "pw12").unwrap();
         assert!(matches!(db.create_user(&name, "Again", "x"), Err(DbError::UsernameTaken)));
+
+        // SNS identities: a first login makes a password-less account,
+        // the next one finds it; linking someone else's identity fails.
+        let kakao = ExternalIdentity {
+            provider: "kakao".into(),
+            subject: "4321".into(),
+            email: None,
+            name: Some("카카오 친구".into()),
+        };
+        assert!(db.identity_user("kakao", "4321").unwrap().is_none());
+        let social = db.create_identity_user(&kakao).unwrap();
+        assert!(social.id.as_str().starts_with("kakao_"));
+        assert_eq!(social.display_name, "카카오 친구");
+        assert_eq!(db.identity_user("kakao", "4321").unwrap().unwrap().id, social.id);
+        assert!(db.check_login(social.id.as_str(), "").unwrap().is_none(), "no password login");
+        assert!(matches!(db.link_identity(&user2, &kakao), Err(DbError::IdentityTaken)));
+        let google = ExternalIdentity { provider: "google".into(), subject: "g1".into(), email: None, name: None };
+        db.link_identity(&user2, &google).unwrap();
+        db.link_identity(&user2, &google).unwrap();
+        assert_eq!(db.identity_user("google", "g1").unwrap().unwrap().id, user2.id);
+
+        // OAuth states are single use.
+        let state = OAuthState { state: "s1".into(), provider: "google".into(), verifier: "v".into(), next: "/".into() };
+        db.save_oauth_state(&state).unwrap();
+        assert_eq!(db.take_oauth_state("s1").unwrap(), Some(state));
+        assert_eq!(db.take_oauth_state("s1").unwrap(), None);
 
         // Reopening keeps the data and does not seed twice.
         drop(db);

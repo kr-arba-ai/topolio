@@ -45,6 +45,16 @@ interface Drag {
   moved: boolean;
 }
 
+/**
+ * Node sizes go in whole grid steps (48, 72, 96… on a 24px grid) so that
+ * resized devices line up with each other and with the grid.
+ */
+function snapNodeSize(size: number, step: number): number {
+  const smallest = Math.ceil(NODE_SIZE_MIN / step) * step;
+  const largest = Math.floor(NODE_SIZE_MAX / step) * step;
+  return Math.min(largest, Math.max(smallest, Math.round(size / step) * step));
+}
+
 /** A node being resized with its bottom-right handle. */
 interface Resize {
   id: number;
@@ -211,7 +221,7 @@ export function Canvas() {
       // The tile stays centred, so the corner is half the size away.
       const p = toSvg(e);
       const corner = Math.max(p.x - resize.center.x, p.y - resize.center.y);
-      const size = Math.min(NODE_SIZE_MAX, Math.max(NODE_SIZE_MIN, Math.round((corner * 2) / 4) * 4));
+      const size = snapNodeSize(corner * 2, useSettings.getState().gridSize);
       if (size !== resize.size) setResize({ ...resize, size });
       return;
     }

@@ -666,3 +666,43 @@
   padding-top: 120px;
   text-align: center;
 }
+
+/* ----- SNS login buttons (only providers the server has configured) ----- */
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.auth-sns {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auth-sns .sbtn {
+  text-decoration: none;
+}
+
+.sns-kakao {
+  background: #fee500;
+  border-color: #fee500;
+  color: #191919;
+}
+
+.sns-naver {
+  background: #03c75a;
+  border-color: #03c75a;
+  color: #fff;
+}

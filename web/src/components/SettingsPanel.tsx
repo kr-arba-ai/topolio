@@ -87,7 +87,7 @@ function SettingsPanel() {
       <ToggleRow
         id="resize-handles"
         label="크기 조절 핸들 표시"
-        hint="장치 오른쪽 아래 점을 끌어 장치마다 크기를 바꿔요."
+        hint="장치 오른쪽 아래 점을 끌어 장치마다 크기를 바꿔요. 격자 간격 단위로 바뀌어요."
         checked={s.showResizeHandles}
         onChange={(v) => s.update({ showResizeHandles: v })}
       />

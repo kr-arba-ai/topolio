@@ -80,15 +80,6 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
           <h1>{signup ? '계정 만들기' : '다시 오신 걸 환영해요'}</h1>
           <p className="muted">{signup ? '아이디와 비밀번호만 있으면 바로 시작할 수 있어요.' : '아이디와 비밀번호로 로그인하세요.'}</p>
 
-          {!signup && (
-            <div className="auth-hint" role="note">
-              <Icon name="info" size={18} />
-              <span>
-                테스트 계정: <b>user1</b> ~ <b>user10</b> / 비밀번호 <b>1234</b>
-              </span>
-            </div>
-          )}
-
           <label className="auth-field">
             <span>아이디</span>
             <input
@@ -97,7 +88,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
               autoComplete="username"
               autoCapitalize="none"
               spellCheck={false}
-              placeholder={signup ? '영문 소문자로 시작, 3~32자' : 'user1'}
+              placeholder={signup ? '영문 소문자로 시작, 3~32자' : '아이디'}
               autoFocus
               required
             />

@@ -1,4 +1,4 @@
-//! Undo and redo of canvas edits: adding, moving and deleting devices,
+//! Undo and redo of canvas edits: adding, moving, resizing and deleting devices,
 //! plugging and unplugging cables.
 //!
 //! Device configuration (CLI commands, PC IP settings) is not undone, the
@@ -21,6 +21,7 @@ pub enum Op {
     PutDevice { device: serde_json::Value, links: Vec<Link>, console: String },
     TakeDevice { id: DeviceId },
     Move { id: DeviceId, x: f64, y: f64 },
+    Resize { id: DeviceId, size: f64 },
     PutLink { link: Link },
     TakeLink { id: LinkId },
     /// Several edits made at once (moving or deleting a multi-selection),
@@ -44,6 +45,7 @@ impl Topology {
                 self.move_device(id, x, y);
                 Some(Op::Move { id, x: old_x, y: old_y })
             }
+            Op::Resize { id, size } => self.resize_device(id, size).map(|old| Op::Resize { id, size: old }),
             Op::PutLink { link } => {
                 let id = link.id;
                 self.put_link(link).then_some(Op::TakeLink { id })

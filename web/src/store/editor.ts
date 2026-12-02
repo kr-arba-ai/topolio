@@ -112,6 +112,7 @@ interface EditorState {
   setStatus: (s: ConnectionStatus) => void;
   edit: (msg: ClientMsg) => void;
   /** Moves a device locally right away, then tells the server. */
+  resizeDevice: (id: DeviceId, size: number) => void;
   /** Moves one or more devices; several at once are one undo step. */
   moveDevices: (moves: { id: DeviceId; x: number; y: number }[]) => void;
   setTool: (tool: Tool) => void;
@@ -235,6 +236,15 @@ export const useEditor = create<EditorState>()((set, get) => ({
     }
     if (moves.length === 1) get().edit({ type: 'move_device', ...moves[0] });
     else get().edit({ type: 'move_devices', moves });
+  },
+
+  resizeDevice: (id, size) => {
+    const topology = get().topology;
+    if (topology) {
+      const devices = topology.devices.map((d) => (d.id === id ? { ...d, size } : d));
+      set({ topology: { ...topology, devices } });
+    }
+    get().edit({ type: 'resize_device', id, size });
   },
 
   setTool: (tool) => set({ tool }),

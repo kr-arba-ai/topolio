@@ -97,6 +97,11 @@ impl Session {
                     history.record(reverse);
                 }
             }
+            ClientMsg::ResizeDevice { id, size } => {
+                if let Some(reverse) = topo.run_op(Op::Resize { id, size }) {
+                    history.record(reverse);
+                }
+            }
             ClientMsg::DeleteDevice { id } => {
                 if let Some(reverse) = topo.run_op(Op::TakeDevice { id }) {
                     history.record(reverse);

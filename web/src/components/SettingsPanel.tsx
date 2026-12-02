@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { GRID_SIZES, NODE_SIZE_MAX, NODE_SIZE_MIN, useSettings } from '../store/settings';
+import { GRID_SIZES, useSettings } from '../store/settings';
 import { Icon } from './Icon';
 
 /**
@@ -49,22 +49,6 @@ function SettingsPanel() {
     <div className="settings-panel" role="dialog" aria-label="보기 설정">
       <h3>보기 설정</h3>
 
-      <div className="setting">
-        <label htmlFor="node-size">노드 크기</label>
-        <div className="setting-control">
-          <input
-            id="node-size"
-            type="range"
-            min={NODE_SIZE_MIN}
-            max={NODE_SIZE_MAX}
-            step={4}
-            value={s.nodeSize}
-            onChange={(e) => s.update({ nodeSize: Number(e.target.value) })}
-          />
-          <span className="value">{s.nodeSize}px</span>
-        </div>
-      </div>
-
       <ToggleRow
         id="show-grid"
         label="배경 격자 표시"
@@ -98,6 +82,14 @@ function SettingsPanel() {
         label="포트 이름 표시"
         checked={s.showPortLabels}
         onChange={(v) => s.update({ showPortLabels: v })}
+      />
+
+      <ToggleRow
+        id="resize-handles"
+        label="크기 조절 핸들 표시"
+        hint="장치 오른쪽 아래 점을 끌어 장치마다 크기를 바꿔요."
+        checked={s.showResizeHandles}
+        onChange={(v) => s.update({ showResizeHandles: v })}
       />
 
       <ToggleRow

@@ -10,6 +10,9 @@ import { InterfaceMenu } from './InterfaceMenu';
 import { PacketLayer } from './PacketLayer';
 
 const DRAG_THRESHOLD = 3;
+/** Same limits as the server (crates/sim/src/topology.rs). */
+const NODE_SIZE_MIN = 40;
+const NODE_SIZE_MAX = 160;
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 3;
 
@@ -42,6 +45,14 @@ interface Drag {
   moved: boolean;
 }
 
+/** A node being resized with its bottom-right handle. */
+interface Resize {
+  id: number;
+  center: Point;
+  from: number;
+  size: number;
+}
+
 /** The Ctrl+drag selection box, in canvas coordinates. */
 interface Marquee {
   from: Point;
@@ -63,8 +74,8 @@ export function Canvas() {
   const topology = useEditor((s) => s.topology);
   const tool = useEditor((s) => s.tool);
   const selection = useEditor((s) => s.selection);
-  const { edit, moveDevices, setTool, select, openConsole } = useEditor.getState();
-  const nodeSize = useSettings((s) => s.nodeSize);
+  const { edit, moveDevices, resizeDevice, setTool, select, openConsole } = useEditor.getState();
+  const showResizeHandles = useSettings((s) => s.showResizeHandles);
   const showPortLabels = useSettings((s) => s.showPortLabels);
   const snapToGrid = useSettings((s) => s.snapToGrid);
   const gridSize = useSettings((s) => s.gridSize);
@@ -77,6 +88,7 @@ export function Canvas() {
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
   const [pan, setPan] = useState<Pan | null>(null);
   const [marquee, setMarquee] = useState<Marquee | null>(null);
+  const [resize, setResize] = useState<Resize | null>(null);
   // The click that ends a pan, a selection box or a device drag must not
   // deselect, place a device or collapse the selection. Cleared on the
   // next mouse down in case no click follows (e.g. released off-canvas).
@@ -92,6 +104,9 @@ export function Canvas() {
     return from ? { x: from.x + drag!.delta.x, y: from.y + drag!.delta.y } : { x: d.x, y: d.y };
   };
   const positions = new Map(devices.map((d) => [d.id, position(d)]));
+  /** Tile size, following the handle while a node is being resized. */
+  const sizeOf = (d: DeviceView): number => (resize?.id === d.id ? resize.size : d.size);
+  const sizes = new Map(devices.map((d) => [d.id, sizeOf(d)]));
 
   // Keyboard: Esc cancels the tool, Delete removes the selection, G toggles grid snap.
   useEffect(() => {
@@ -141,11 +156,11 @@ export function Canvas() {
   const fitAll = () => {
     const rect = svgRef.current!.getBoundingClientRect();
     if (devices.length === 0) return setView({ x: 0, y: 0, k: 1 });
-    const margin = nodeSize + 60;
-    const minX = Math.min(...devices.map((d) => d.x)) - margin;
-    const maxX = Math.max(...devices.map((d) => d.x)) + margin;
-    const minY = Math.min(...devices.map((d) => d.y)) - margin;
-    const maxY = Math.max(...devices.map((d) => d.y)) + margin;
+    const margin = 60;
+    const minX = Math.min(...devices.map((d) => d.x - d.size / 2)) - margin;
+    const maxX = Math.max(...devices.map((d) => d.x + d.size / 2)) + margin;
+    const minY = Math.min(...devices.map((d) => d.y - d.size / 2)) - margin;
+    const maxY = Math.max(...devices.map((d) => d.y + d.size / 2)) + margin;
     const k = clampZoom(Math.min(1.5, rect.width / (maxX - minX), rect.height / (maxY - minY)));
     setView({ k, x: rect.width / 2 - ((minX + maxX) / 2) * k, y: rect.height / 2 - ((minY + maxY) / 2) * k });
   };
@@ -192,6 +207,14 @@ export function Canvas() {
   };
 
   const onMouseMove = (e: React.MouseEvent) => {
+    if (resize) {
+      // The tile stays centred, so the corner is half the size away.
+      const p = toSvg(e);
+      const corner = Math.max(p.x - resize.center.x, p.y - resize.center.y);
+      const size = Math.min(NODE_SIZE_MAX, Math.max(NODE_SIZE_MIN, Math.round((corner * 2) / 4) * 4));
+      if (size !== resize.size) setResize({ ...resize, size });
+      return;
+    }
     if (marquee) {
       setMarquee({ ...marquee, to: toSvg(e) });
       return;
@@ -216,6 +239,11 @@ export function Canvas() {
   };
 
   const onMouseUp = () => {
+    if (resize) {
+      if (resize.size !== resize.from) resizeDevice(resize.id, resize.size);
+      swallowClick.current = true;
+      setResize(null);
+    }
     if (marquee) {
       finishMarquee(marquee);
       setMarquee(null);
@@ -240,8 +268,11 @@ export function Canvas() {
     const [y1, y2] = [Math.min(m.from.y, m.to.y), Math.max(m.from.y, m.to.y)];
     // A Ctrl+click without dragging falls through to the click (deselect).
     if ((x2 - x1) * view.k < DRAG_THRESHOLD && (y2 - y1) * view.k < DRAG_THRESHOLD) return;
-    const half = nodeSize / 2;
-    const inside = devices.filter((d) => d.x + half >= x1 && d.x - half <= x2 && d.y + half >= y1 && d.y - half <= y2);
+    const touches = (d: DeviceView) => {
+      const half = d.size / 2;
+      return d.x + half >= x1 && d.x - half <= x2 && d.y + half >= y1 && d.y - half <= y2;
+    };
+    const inside = devices.filter(touches);
     select(deviceSelection(inside.map((d) => d.id)));
     swallowClick.current = true;
   };
@@ -274,6 +305,14 @@ export function Canvas() {
       delta: { x: 0, y: 0 },
       moved: false,
     });
+  };
+
+  const onResizeMouseDown = (e: React.MouseEvent, d: DeviceView) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation(); // not a device drag or a selection box
+    swallowClick.current = false;
+    setResize({ id: d.id, center: { x: d.x, y: d.y }, from: d.size, size: d.size });
   };
 
   const onDeviceClick = (e: React.MouseEvent, d: DeviceView) => {
@@ -322,10 +361,7 @@ export function Canvas() {
   // ----- render ------------------------------------------------------------
 
   const rubberFrom = tool.kind === 'cable' && tool.from ? positions.get(tool.from.device) : undefined;
-  const half = nodeSize / 2;
-  // Port dots sit just outside the tile, labels a bit further out.
-  const dotDistance = half + 12;
-  const labelDistance = half + 34;
+  const halfOf = (id: number) => (sizes.get(id) ?? 64) / 2;
 
   return (
     <div className={`canvas-wrap tool-${tool.kind} ${pan?.moved ? 'panning' : ''}`}>
@@ -382,8 +418,8 @@ export function Canvas() {
                     x2={b.x}
                     y2={b.y}
                   />
-                  <PortEnd at={a} toward={b} state={portState(l.a)} label={showPortLabels ? l.a.short_name : null} dot={dotDistance} text={labelDistance} />
-                  <PortEnd at={b} toward={a} state={portState(l.b)} label={showPortLabels ? l.b.short_name : null} dot={dotDistance} text={labelDistance} />
+                  <PortEnd at={a} toward={b} state={portState(l.a)} label={showPortLabels ? l.a.short_name : null} half={halfOf(l.a.device)} />
+                  <PortEnd at={b} toward={a} state={portState(l.b)} label={showPortLabels ? l.b.short_name : null} half={halfOf(l.b.device)} />
                 </g>
               );
             })}
@@ -403,10 +439,12 @@ export function Canvas() {
             {devices.map((d) => {
               const p = position(d);
               const selected = selectedIds.includes(d.id);
+              const size = sizeOf(d);
+              const half = size / 2;
               return (
                 <g
                   key={d.id}
-                  className={`node ${selected ? 'selected' : ''} ${drag?.moved && drag.origin.has(d.id) ? 'dragging' : ''}`}
+                  className={`node ${selected ? 'selected' : ''} ${drag?.moved && drag.origin.has(d.id) ? 'dragging' : ''} ${resize?.id === d.id ? 'resizing' : ''}`}
                   transform={`translate(${p.x} ${p.y})`}
                   onMouseDown={(e) => onDeviceMouseDown(e, d)}
                   onClick={(e) => onDeviceClick(e, d)}
@@ -416,13 +454,26 @@ export function Canvas() {
                   }}
                 >
                   <title>{d.kind === 'pc' ? `${d.name} (${d.model})` : `${d.name} (${d.model})\nhostname: ${d.hostname}`}</title>
-                  <rect className="node-tile" x={-half} y={-half} width={nodeSize} height={nodeSize} rx={nodeSize * 0.22} />
-                  <text className="node-icon" x={0} y={1} style={{ fontSize: nodeSize * 0.62 }}>
+                  <rect className="node-tile" x={-half} y={-half} width={size} height={size} rx={size * 0.22} />
+                  <text className="node-icon" x={0} y={1} style={{ fontSize: size * 0.62 }}>
                     {DEVICE_INFO[d.kind].icon}
                   </text>
                   <text className="node-label" x={0} y={half + 18}>
                     {d.name}
                   </text>
+                  {showResizeHandles && tool.kind === 'select' && (
+                    <rect
+                      className="node-resize"
+                      x={half - 6}
+                      y={half - 6}
+                      width={12}
+                      height={12}
+                      rx={3}
+                      onMouseDown={(e) => onResizeMouseDown(e, d)}
+                    >
+                      <title>끌어서 크기 조절 ({size}px)</title>
+                    </rect>
+                  )}
                 </g>
               );
             })}
@@ -488,9 +539,18 @@ function portState(end: LinkView['a']): PortState {
 }
 
 /** Link-status dot and port name near one end of a cable. */
-function PortEnd(props: { at: Point; toward: Point; state: PortState; label: string | null; dot: number; text: number }) {
-  const dot = along(props.at, props.toward, props.dot);
-  const text = alongOffset(props.at, props.toward, props.text, -12);
+/**
+ * A port's status dot and name, placed just outside the tile where the
+ * cable leaves it. The tile is square, so a cable leaving diagonally
+ * crosses its edge further from the centre than a straight one.
+ */
+function PortEnd(props: { at: Point; toward: Point; state: PortState; label: string | null; half: number }) {
+  const dx = props.toward.x - props.at.x;
+  const dy = props.toward.y - props.at.y;
+  const length = Math.hypot(dx, dy) || 1;
+  const edge = props.half / Math.max(Math.abs(dx) / length, Math.abs(dy) / length, 0.01);
+  const dot = along(props.at, props.toward, edge + 10);
+  const text = alongOffset(props.at, props.toward, edge + 30, -12);
   return (
     <>
       <circle className={`port-dot ${props.state}`} cx={dot.x} cy={dot.y} r={5}>

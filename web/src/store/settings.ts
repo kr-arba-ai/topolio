@@ -5,27 +5,25 @@ import { create } from 'zustand';
  * arrive these can be synced to the user's profile on the server.
  */
 export interface Settings {
-  /** Device tile size in px. */
-  nodeSize: number;
   snapToGrid: boolean;
   /** Draw the background grid dots. */
   showGrid: boolean;
   gridSize: number;
   showPortLabels: boolean;
   animate: boolean;
+  /** Show each device's resize handle (bottom-right corner). */
+  showResizeHandles: boolean;
 }
 
-export const NODE_SIZE_MIN = 40;
-export const NODE_SIZE_MAX = 112;
 export const GRID_SIZES = [16, 24, 32, 48];
 
 const DEFAULTS: Settings = {
-  nodeSize: 64,
   snapToGrid: true,
   showGrid: false,
   gridSize: 24,
   showPortLabels: true,
   animate: true,
+  showResizeHandles: false,
 };
 
 // v2: grid snap became on by default, so earlier saved values are not reused.
@@ -47,9 +45,10 @@ interface SettingsState extends Settings {
 
 export const useSettings = create<SettingsState>()((set, get) => {
   const persist = () => {
-    const { nodeSize, snapToGrid, showGrid, gridSize, showPortLabels, animate } = get();
+    const { snapToGrid, showGrid, gridSize, showPortLabels, animate, showResizeHandles } = get();
+    const saved: Settings = { snapToGrid, showGrid, gridSize, showPortLabels, animate, showResizeHandles };
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ nodeSize, snapToGrid, showGrid, gridSize, showPortLabels, animate }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
     } catch {
       /* preferences are best effort */
     }

@@ -28,9 +28,21 @@ pub struct Device {
     pub name: String,
     pub x: f64,
     pub y: f64,
+    /// Tile size on the canvas in px, set with the node's resize handle.
+    #[serde(default = "default_node_size")]
+    pub size: f64,
     /// The type-specific part, saved as a `router`, `switch` or `pc` field.
     #[serde(flatten)]
     pub node: Node,
+}
+
+/// Tile size of a new device, and of devices saved before sizes existed.
+pub const NODE_SIZE_DEFAULT: f64 = 64.0;
+pub const NODE_SIZE_MIN: f64 = 40.0;
+pub const NODE_SIZE_MAX: f64 = 160.0;
+
+fn default_node_size() -> f64 {
+    NODE_SIZE_DEFAULT
 }
 
 impl Device {
@@ -202,7 +214,7 @@ impl Topology {
 
         let name = self.free_name(prefix);
         let banner = node.boot_banner();
-        self.devices.insert(id, Device { id, model: model.into(), name, x, y, node });
+        self.devices.insert(id, Device { id, model: model.into(), name, x, y, size: NODE_SIZE_DEFAULT, node });
         self.console_write(id, banner);
         self.rt.dirty = true;
         // A new switch takes part in spanning tree right away.
@@ -294,6 +306,15 @@ impl Topology {
             d.name = name.to_string();
             self.rt.dirty = true;
         }
+    }
+
+    /// Sets a device's tile size (clamped) and returns the size it had.
+    pub fn resize_device(&mut self, id: DeviceId, size: f64) -> Option<f64> {
+        let d = self.devices.get_mut(&id)?;
+        let old = d.size;
+        d.size = if size.is_finite() { size.clamp(NODE_SIZE_MIN, NODE_SIZE_MAX) } else { NODE_SIZE_DEFAULT };
+        self.rt.dirty = true;
+        Some(old)
     }
 
     pub fn device_position(&self, id: DeviceId) -> Option<(f64, f64)> {
@@ -1125,6 +1146,28 @@ mod tests {
         assert!(history.can_redo());
         history.record(t.run_op(Op::Move { id: pc1, x: 1.0, y: 1.0 }).unwrap());
         assert!(!history.can_redo());
+
+        // Resizing is undone too, and kept within limits.
+        history.record(t.run_op(Op::Resize { id: pc1, size: 500.0 }).unwrap());
+        assert_eq!(t.devices[&pc1].size, NODE_SIZE_MAX);
+        assert!(history.undo(&mut t));
+        assert_eq!(t.devices[&pc1].size, NODE_SIZE_DEFAULT);
+    }
+
+    #[test]
+    fn devices_saved_before_sizes_existed_get_the_default_size() {
+        let t = crate::lab::rstp_lab();
+        let mut json = serde_json::to_value(&t).unwrap();
+        let devices: Vec<&mut serde_json::Value> = match &mut json["devices"] {
+            serde_json::Value::Object(map) => map.values_mut().collect(),
+            serde_json::Value::Array(list) => list.iter_mut().collect(),
+            other => panic!("unexpected devices: {other}"),
+        };
+        for d in devices {
+            d.as_object_mut().unwrap().remove("size");
+        }
+        let loaded: Topology = serde_json::from_value(json).unwrap();
+        assert!(loaded.devices.values().all(|d| d.size == NODE_SIZE_DEFAULT));
     }
 
     #[test]

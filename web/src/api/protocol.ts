@@ -39,6 +39,8 @@ export interface DeviceView {
   hostname: string;
   x: number;
   y: number;
+  /** Tile size in px. */
+  size: number;
   interfaces: InterfaceView[];
   /** PCs only. */
   gateway: string | null;
@@ -117,6 +119,7 @@ export type ClientMsg =
   | { type: 'move_device'; id: DeviceId; x: number; y: number }
   /** A multi-selection dragged together: one undo step. */
   | { type: 'move_devices'; moves: { id: DeviceId; x: number; y: number }[] }
+  | { type: 'resize_device'; id: DeviceId; size: number }
   | { type: 'delete_device'; id: DeviceId }
   /** A multi-selection deleted together: one undo step. */
   | { type: 'delete_devices'; ids: DeviceId[] }

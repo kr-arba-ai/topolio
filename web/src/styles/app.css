@@ -1127,3 +1127,16 @@ button {
   vector-effect: non-scaling-stroke;
   pointer-events: none;
 }
+
+/* Per-node resize handle (bottom-right corner), shown from the view settings. */
+.node-resize {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  cursor: nwse-resize;
+}
+
+.node-resize:hover,
+.node.resizing .node-resize {
+  fill: var(--accent);
+}

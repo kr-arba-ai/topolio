@@ -24,6 +24,8 @@ pub struct DeviceView {
     pub hostname: String,
     pub x: f64,
     pub y: f64,
+    /// Tile size in px.
+    pub size: f64,
     pub interfaces: Vec<InterfaceView>,
     /// PCs only: the default gateway.
     pub gateway: Option<String>,
@@ -88,6 +90,7 @@ impl Topology {
                 name: d.name.clone(),
                 hostname: d.node.hostname().unwrap_or(&d.name).to_string(),
                 x: d.x,
+                size: d.size,
                 y: d.y,
                 gateway: match &d.node {
                     Node::Pc(pc) => pc.gateway.map(|g| g.to_string()),

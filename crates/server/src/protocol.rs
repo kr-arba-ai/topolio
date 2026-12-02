@@ -12,6 +12,8 @@ pub enum ClientMsg {
     MoveDevice { id: DeviceId, x: f64, y: f64 },
     /// A multi-selection dragged together: one undo step.
     MoveDevices { moves: Vec<DeviceMove> },
+    /// A node's tile size, from its resize handle.
+    ResizeDevice { id: DeviceId, size: f64 },
     DeleteDevice { id: DeviceId },
     /// A multi-selection deleted together: one undo step.
     DeleteDevices { ids: Vec<DeviceId> },

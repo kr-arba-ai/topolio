@@ -7,6 +7,7 @@
 //! * `GET  /api/me`                                   current user
 //! * `GET  /api/workspaces`, `POST /api/workspaces`   the user's workspaces
 //! * `GET  /api/workspaces/{ws}`                      one workspace
+//! * `PATCH /api/workspaces/{ws}`                     rename it (owner only)
 //! * `GET  /api/workspaces/{ws}/topologies`           saved topologies
 //! * `GET  /ws/workspaces/{ws}/topologies/{id}`       live session (WebSocket)
 //! * everything else: the built web client (`web/dist`)
@@ -88,7 +89,7 @@ async fn main() {
         .route("/api/auth/oauth/{provider}/callback", get(oauth_callback))
         .route("/api/me", get(me))
         .route("/api/workspaces", get(list_workspaces).post(create_workspace))
-        .route("/api/workspaces/{ws}", get(get_workspace))
+        .route("/api/workspaces/{ws}", get(get_workspace).patch(rename_workspace))
         .route("/api/workspaces/{ws}/topologies", get(list_topologies))
         .route("/ws/workspaces/{ws}/topologies/{id}", get(open_topology))
         .fallback_service(client)
@@ -289,9 +290,19 @@ fn login_failed(message: &str) -> Response {
 
 // ----- workspaces -------------------------------------------------------------
 
+/// Body of creating or renaming a workspace.
 #[derive(Deserialize)]
-struct NewWorkspace {
+struct WorkspaceName {
     name: String,
+}
+
+/// The trimmed name if it is 1 to 40 characters, else an error response.
+fn workspace_name(form: &WorkspaceName) -> Result<&str, Response> {
+    let name = form.name.trim();
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err(error(StatusCode::BAD_REQUEST, "작업공간 이름은 1~40자로 입력하세요."));
+    }
+    Ok(name)
 }
 
 async fn list_workspaces(State(app): State<App>, headers: HeaderMap) -> Response {
@@ -305,15 +316,15 @@ async fn list_workspaces(State(app): State<App>, headers: HeaderMap) -> Response
     }
 }
 
-async fn create_workspace(State(app): State<App>, headers: HeaderMap, Json(form): Json<NewWorkspace>) -> Response {
+async fn create_workspace(State(app): State<App>, headers: HeaderMap, Json(form): Json<WorkspaceName>) -> Response {
     let user = match require_user(&app, &headers) {
         Ok(u) => u,
         Err(r) => return r,
     };
-    let name = form.name.trim();
-    if name.is_empty() || name.chars().count() > 40 {
-        return error(StatusCode::BAD_REQUEST, "작업공간 이름은 1~40자로 입력하세요.");
-    }
+    let name = match workspace_name(&form) {
+        Ok(name) => name,
+        Err(r) => return r,
+    };
     match app.db.create_workspace(&user, name) {
         Ok(ws) => (StatusCode::CREATED, Json(ws)).into_response(),
         Err(e) => db_error(e),
@@ -336,6 +347,28 @@ async fn get_workspace(State(app): State<App>, Path(ws): Path<String>, headers: 
     match open_workspace(&app, &headers, &ws) {
         Ok((_, ws)) => Json(ws).into_response(),
         Err(r) => r,
+    }
+}
+
+async fn rename_workspace(
+    State(app): State<App>,
+    Path(ws): Path<String>,
+    headers: HeaderMap,
+    Json(form): Json<WorkspaceName>,
+) -> Response {
+    // open_workspace checks the login and that the user owns it (404 otherwise).
+    let (user, ws) = match open_workspace(&app, &headers, &ws) {
+        Ok(found) => found,
+        Err(r) => return r,
+    };
+    let name = match workspace_name(&form) {
+        Ok(name) => name,
+        Err(r) => return r,
+    };
+    match app.db.rename_workspace(&user, &ws.id, name) {
+        Ok(Some(ws)) => Json(ws).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, "작업공간을 찾을 수 없습니다."),
+        Err(e) => db_error(e),
     }
 }
 

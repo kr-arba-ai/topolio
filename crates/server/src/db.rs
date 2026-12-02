@@ -95,6 +95,8 @@ pub trait Database: Send + Sync {
     fn create_workspace(&self, user: &User, name: &str) -> DbResult<Workspace>;
     /// The workspace if it exists and the user may open it.
     fn workspace(&self, user: &User, id: &WorkspaceId) -> DbResult<Option<Workspace>>;
+    /// Renames the user's workspace. `None` if it does not exist or belongs to someone else.
+    fn rename_workspace(&self, user: &User, id: &WorkspaceId, name: &str) -> DbResult<Option<Workspace>>;
 
     /// Remembers a login sent to a provider.
     fn save_oauth_state(&self, state: &OAuthState) -> DbResult<()>;
@@ -308,6 +310,17 @@ impl Database for SqliteDb {
         Ok(row.map(|(name, created_at)| Workspace { id: id.clone(), name, created_at }))
     }
 
+    fn rename_workspace(&self, user: &User, id: &WorkspaceId, name: &str) -> DbResult<Option<Workspace>> {
+        let changed = self.conn().execute(
+            "UPDATE workspaces SET name = ?1 WHERE id = ?2 AND owner = ?3",
+            params![name, id.as_str(), user.id.as_str()],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.workspace(user, id)
+    }
+
     fn save_oauth_state(&self, s: &OAuthState) -> DbResult<()> {
         let conn = self.conn();
         conn.execute("DELETE FROM oauth_states WHERE expires_at < ?1", [now()])?;
@@ -429,6 +442,12 @@ mod tests {
         let made = db.create_workspace(&user2, "실습").unwrap();
         assert_eq!(db.workspaces(&user2).unwrap().len(), 1);
         assert!(db.workspace(&user1, &made.id).unwrap().is_none());
+
+        // Only the owner can rename a workspace.
+        assert!(db.rename_workspace(&user1, &made.id, "남의 것").unwrap().is_none());
+        let renamed = db.rename_workspace(&user2, &made.id, "VLAN 실습").unwrap().unwrap();
+        assert_eq!(renamed.name, "VLAN 실습");
+        assert_eq!(db.workspace(&user2, &made.id).unwrap().unwrap().name, "VLAN 실습");
 
         let name = Slug::parse("newbie").unwrap();
         db.create_user(&name, "New", "pw12").unwrap();

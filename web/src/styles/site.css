@@ -595,6 +595,64 @@
   color: var(--accent);
 }
 
+.ws-item {
+  position: relative;
+  display: flex;
+}
+
+.ws-item .ws-card {
+  flex: 1;
+}
+
+/* Pencil in the card's corner; shown on hover or keyboard focus. */
+.ws-rename {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: inline-flex;
+  padding: 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 0.15s,
+    background 0.15s;
+}
+
+.ws-item:hover .ws-rename,
+.ws-rename:focus-visible {
+  opacity: 1;
+}
+
+.ws-rename:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ws-card-editing {
+  cursor: default;
+  border-color: var(--accent);
+}
+
+.ws-card-editing input {
+  margin-top: auto;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.ws-card-editing input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
 .ws-card-add {
   align-items: center;
   justify-content: center;

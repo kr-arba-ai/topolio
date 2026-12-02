@@ -53,6 +53,8 @@ export const api = {
   providers: () => request<AuthProvider[]>('GET', '/api/auth/providers'),
   workspaces: () => request<Workspace[]>('GET', '/api/workspaces'),
   createWorkspace: (name: string) => request<Workspace>('POST', '/api/workspaces', { name }),
+  renameWorkspace: (id: string, name: string) =>
+    request<Workspace>('PATCH', `/api/workspaces/${encodeURIComponent(id)}`, { name }),
   workspace: (id: string) => request<Workspace>('GET', `/api/workspaces/${encodeURIComponent(id)}`),
 };
 

@@ -443,7 +443,12 @@ impl OspfRuntime {
 
 impl Router {
     pub fn ospf_iface_cost(&self, name: &str) -> u32 {
-        self.ospf_ifaces.get(name).and_then(|c| c.cost).unwrap_or(DEFAULT_COST)
+        let default = if self.interfaces.iter().any(|i| i.name == name && i.is_tunnel()) {
+            crate::tunnel::TUNNEL_OSPF_COST
+        } else {
+            DEFAULT_COST
+        };
+        self.ospf_ifaces.get(name).and_then(|c| c.cost).unwrap_or(default)
     }
 
     fn ospf_priority(&self, name: &str) -> u8 {

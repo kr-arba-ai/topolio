@@ -12,6 +12,10 @@ const KIND_COLORS: Record<string, string> = {
   NTP: '#0d9488',
   OSPF: '#16a34a',
   RIP: '#ca8a04',
+  GRE: '#0284c7',
+  ESP: '#4f46e5',
+  ISAKMP: '#a21caf',
+  FIREWALL: '#b91c1c',
   DROP: '#dc2626',
 };
 

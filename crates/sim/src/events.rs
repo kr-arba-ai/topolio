@@ -29,6 +29,14 @@ pub enum PacketKind {
     Ospf,
     /// RIP routing updates (UDP 520).
     Rip,
+    /// GRE tunnel packets (IP protocol 47), shown with the packet inside.
+    Gre,
+    /// IPsec ESP (IP protocol 50): encrypted VPN traffic.
+    Esp,
+    /// IKE / ISAKMP key exchange that builds IPsec VPNs (UDP 500).
+    Isakmp,
+    /// A packet the zone-based firewall dropped.
+    Firewall,
     /// A packet a device threw away on purpose: denied by an access list
     /// or by port security. Shown where it was dropped.
     Drop,

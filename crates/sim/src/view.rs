@@ -73,6 +73,8 @@ pub struct InterfaceView {
     pub parent: Option<usize>,
     /// Router subinterfaces: VLAN of `encapsulation dot1Q`.
     pub vlan: Option<u16>,
+    /// Router tunnel interfaces: "GRE 203.0.113.1 → 198.51.100.1".
+    pub tunnel: Option<String>,
     /// Switch ports: "access 10" or "trunk".
     pub switchport: Option<String>,
     /// Port security shut the port down (err-disabled).
@@ -158,6 +160,12 @@ impl Topology {
                         link: i.link,
                         parent: i.parent,
                         vlan: i.dot1q,
+                        tunnel: i.tunnel.as_ref().map(|t| {
+                            let src = t.source_ip.map(|ip| ip.to_string()).unwrap_or_else(|| "?".into());
+                            let dst = t.destination.map(|ip| ip.to_string()).unwrap_or_else(|| "?".into());
+                            let ipsec = if t.protection.is_some() { " + IPsec" } else { "" };
+                            format!("GRE {src} → {dst}{ipsec}")
+                        }),
                         switchport: match &d.node {
                             Node::Switch(s) => Some(switchport_label(&s.switchports[index])),
                             _ => None,

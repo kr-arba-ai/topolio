@@ -177,9 +177,12 @@ impl Node {
     pub fn links_updated(&mut self, now: u64) -> Vec<Action> {
         match self {
             Node::Router(r) => {
+                r.rt.now_ms = now;
                 r.refresh_subinterfaces();
-                let actions = r.routing_check(now);
-                r.to_wire(actions)
+                let mut actions = Vec::new();
+                r.refresh_tunnels(&mut actions);
+                actions.extend(r.routing_check(now));
+                r.finish_actions(actions)
             }
             Node::Switch(s) => {
                 let mut actions = s.refresh_svis();
@@ -227,8 +230,9 @@ impl Node {
     pub fn console_input(&mut self, line: &str, now: u64) -> ConsoleOutcome {
         match self {
             Node::Router(r) => {
+                r.rt.now_ms = now;
                 let mut outcome = crate::cli::console_input(r, line, now);
-                outcome.actions = r.to_wire(outcome.actions);
+                outcome.actions = r.finish_actions(outcome.actions);
                 outcome
             }
             Node::Switch(s) => crate::cli::console_input(s, line, now),
@@ -250,7 +254,7 @@ impl Node {
         match self {
             Node::Router(r) => {
                 let actions = r.abort_ping();
-                r.to_wire(actions)
+                r.finish_actions(actions)
             }
             Node::Switch(s) => s.interrupt(0),
             Node::Pc(p) => p.interrupt(),
@@ -260,8 +264,9 @@ impl Node {
     pub fn receive(&mut self, port: usize, frame: Frame, now: u64) -> Vec<Action> {
         match self {
             Node::Router(r) => {
+                r.rt.now_ms = now;
                 let actions = r.receive(port, frame, now);
-                r.to_wire(actions)
+                r.finish_actions(actions)
             }
             Node::Switch(s) => s.receive(port, frame, now),
             Node::Pc(p) => p.receive(port, frame, now),
@@ -271,8 +276,9 @@ impl Node {
     pub fn on_timer(&mut self, timer: Timer, now: u64) -> Vec<Action> {
         match self {
             Node::Router(r) => {
+                r.rt.now_ms = now;
                 let actions = r.on_timer(timer, now);
-                r.to_wire(actions)
+                r.finish_actions(actions)
             }
             Node::Switch(s) => s.on_timer(timer, now),
             Node::Pc(p) => p.on_timer(timer, now),

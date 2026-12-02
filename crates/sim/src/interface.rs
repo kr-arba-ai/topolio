@@ -56,6 +56,10 @@ pub struct Interface {
     /// `shutdown` followed by `no shutdown`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub err_disabled: bool,
+    /// Router tunnel interfaces (`interface Tunnel0`): source, destination
+    /// and IPsec protection. See `tunnel.rs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<crate::tunnel::TunnelConfig>,
     /// Physically up: cable present, right cable type, both ends enabled.
     /// Derived by the topology, never saved.
     #[serde(skip)]
@@ -79,6 +83,7 @@ impl Interface {
             parent: None,
             dot1q: None,
             err_disabled: false,
+            tunnel: None,
             oper_up: false,
             blocking: false,
             reported: LinkReport::AdminDown,
@@ -87,6 +92,15 @@ impl Interface {
 
     pub fn is_subinterface(&self) -> bool {
         self.parent.is_some()
+    }
+
+    pub fn is_tunnel(&self) -> bool {
+        self.tunnel.is_some()
+    }
+
+    /// Subinterfaces and tunnels: interfaces no cable plugs into.
+    pub fn is_logical(&self) -> bool {
+        self.is_subinterface() || self.is_tunnel()
     }
 
     /// `GigabitEthernet0/1` -> `Gig0/1`, `FastEthernet0/3` -> `Fa0/3`.

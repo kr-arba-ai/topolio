@@ -14,6 +14,7 @@ mod commands;
 pub mod parser;
 mod portsec;
 mod router;
+mod security;
 mod show;
 mod switch;
 
@@ -49,6 +50,25 @@ pub enum CliMode {
     /// `ip access-list standard|extended NAME`: index into the router's
     /// named lists, and whether the list is extended.
     AclConfig(usize, bool),
+    /// `crypto isakmp policy N` (priority).
+    IsakmpPolicy(u16),
+    /// `crypto ipsec transform-set NAME` (index into the sets).
+    TransformSet(usize),
+    /// `crypto map NAME SEQ` (index into the entries).
+    CryptoMap(usize),
+    /// `crypto ipsec profile NAME`.
+    IpsecProfile(usize),
+    /// `zone security NAME`.
+    ZoneConfig(usize),
+    /// `class-map type inspect NAME`.
+    ClassMapConfig(usize),
+    /// `policy-map type inspect NAME`.
+    PolicyMapConfig(usize),
+    /// `class type inspect NAME` inside a policy map: (policy map, class
+    /// index; `usize::MAX` = class-default).
+    PolicyClassConfig(usize, usize),
+    /// `zone-pair security NAME ...`.
+    ZonePairConfig(usize),
 }
 
 /// Which command set a device understands.
@@ -137,6 +157,15 @@ pub trait IosDevice {
                 | CliMode::RouterOspf
                 | CliMode::RouterRip
                 | CliMode::AclConfig(..)
+                | CliMode::IsakmpPolicy(_)
+                | CliMode::TransformSet(_)
+                | CliMode::CryptoMap(_)
+                | CliMode::IpsecProfile(_)
+                | CliMode::ZoneConfig(_)
+                | CliMode::ClassMapConfig(_)
+                | CliMode::PolicyMapConfig(_)
+                | CliMode::PolicyClassConfig(..)
+                | CliMode::ZonePairConfig(_)
         )
     }
 }

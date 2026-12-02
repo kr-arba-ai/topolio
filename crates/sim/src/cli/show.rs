@@ -20,6 +20,26 @@ pub fn interfaces(ports: &[Interface], only: Option<usize>) -> String {
         } else {
             "down, line protocol is down (notconnect)"
         };
+        if let Some(tunnel) = &ifc.tunnel {
+            let state = if !ifc.admin_up {
+                "administratively down, line protocol is down"
+            } else if ifc.oper_up {
+                "up, line protocol is up"
+            } else {
+                "up, line protocol is down"
+            };
+            let _ = writeln!(out, "{} is {state}", ifc.name);
+            out.push_str("  Hardware is Tunnel\n");
+            if let Some(d) = &ifc.description {
+                let _ = writeln!(out, "  Description: {d}");
+            }
+            if let Some(a) = ifc.addr {
+                let _ = writeln!(out, "  Internet address is {}/{}", a.ip, a.prefix_len());
+            }
+            out.push_str("  MTU 17916 bytes, BW 100 Kbit/sec, DLY 50000 usec,\n  Encapsulation TUNNEL, loopback not set\n");
+            out.push_str(&tunnel.show_lines());
+            continue;
+        }
         let (hardware, bw, speed) = if ifc.is_gigabit() {
             ("Gigabit Ethernet", 1_000_000, 1000)
         } else {

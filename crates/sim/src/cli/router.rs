@@ -53,6 +53,7 @@ impl IosDevice for Router {
                 self.configure_address(i, cmd, args, actions);
             }
             _ if self.run_routing(cmd, args, now, actions) => {}
+            _ if self.run_security(cmd, args, now, actions) => {}
             Cmd::InterfaceSub => {
                 let Some(Arg::SubIface(parent, number)) = args.first() else { return };
                 let i = self.subinterface(*parent, *number);
@@ -178,14 +179,21 @@ impl IosDevice for Router {
         }
         self.acl_iface_config_lines(&ifc.name, out);
         self.nat_iface_config_lines(&ifc.name, out);
+        self.firewall_iface_config_lines(&ifc.name, out);
         self.ospf_iface_config_lines(&ifc.name, out);
         self.hsrp_config_lines(&ifc.name, out);
-        if !ifc.is_subinterface() {
+        if let Some(tunnel) = &ifc.tunnel {
+            tunnel.config_lines(out);
+        }
+        self.crypto_iface_config_lines(&ifc.name, out);
+        if !ifc.is_logical() {
             out.push_str(" duplex auto\n speed auto\n");
         }
     }
 
     fn config_global_lines(&self, out: &mut String) {
+        self.crypto_config_lines(out);
+        self.firewall_config_lines(out);
         if let Some((name, hours)) = &self.ntp.timezone {
             let _ = writeln!(out, "clock timezone {name} {hours} 0\n!");
         }
@@ -232,7 +240,7 @@ impl IosDevice for Router {
     fn show_version(&self) -> String {
         format!(
             "NetSim IOS-style Software, {ROUTER_MODEL} (simulated)\n\
-             Build: static routing, OSPF, RIP, NAT/PAT, ARP, ICMP, 802.1Q subinterfaces, DHCP server\n\n\
+             Build: static routing, OSPF, RIP, NAT/PAT, ACL, GRE tunnels, IPsec VPN, zone-based firewall, DHCP server\n\n\
              {} uptime is 0 minutes\n\
              {ROUTER_MODEL} processor with 512K bytes of memory.\n\
              {} Gigabit Ethernet interfaces\n\

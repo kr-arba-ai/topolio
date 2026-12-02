@@ -11,10 +11,12 @@
 
 pub mod acl;
 pub mod addr;
+pub mod crypto;
 pub mod cli;
 pub mod device;
 pub mod dhcp;
 pub mod events;
+pub mod firewall;
 pub mod hsrp;
 pub mod interface;
 pub mod lab;
@@ -31,6 +33,7 @@ pub mod services;
 mod stp;
 pub mod switch;
 pub mod topology;
+pub mod tunnel;
 pub mod undo;
 pub mod view;
 

@@ -7,9 +7,11 @@ use crate::DeviceId;
 mod routing;
 mod security;
 mod servers;
+mod vpn;
 pub use routing::{nat_pat_lab, nat_pool_lab, ospf_lab, ospf_multiarea_lab, rip_lab};
 pub use security::{acl_named_lab, acl_numbered_lab, port_security_lab};
 pub use servers::{server_all_lab, server_dhcp_lab, server_dns_lab, server_ntp_lab, server_web_lab};
+pub use vpn::{gre_over_ipsec_lab, gre_tunnel_lab, ipsec_vpn_lab, zone_firewall_lab};
 
 /// Index of `GigabitEthernet0/1` on a switch (after the 24 Fast Ethernet ports).
 const SWITCH_GI0_1: usize = crate::switch::FAST_PORT_COUNT;

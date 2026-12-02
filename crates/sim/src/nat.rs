@@ -139,7 +139,7 @@ fn flow(pkt: &Ipv4Packet) -> Option<(NatProto, u16, u16)> {
         IpPayload::Icmp(m) => Some((NatProto::Icmp, m.id, m.id)),
         IpPayload::Udp(u) => Some((NatProto::Udp, u.src_port, u.dst_port)),
         IpPayload::Tcp(t) => Some((NatProto::Tcp, t.src_port, t.dst_port)),
-        IpPayload::Ospf(_) => None,
+        IpPayload::Ospf(_) | IpPayload::Gre(_) | IpPayload::Esp(_) => None,
     }
 }
 
@@ -149,7 +149,7 @@ fn rewrite_src(pkt: &mut Ipv4Packet, ip: Ipv4Addr, port: u16) {
         IpPayload::Icmp(m) => m.id = port,
         IpPayload::Udp(u) => u.src_port = port,
         IpPayload::Tcp(t) => t.src_port = port,
-        IpPayload::Ospf(_) => {}
+        IpPayload::Ospf(_) | IpPayload::Gre(_) | IpPayload::Esp(_) => {}
     }
 }
 
@@ -159,7 +159,7 @@ fn rewrite_dst(pkt: &mut Ipv4Packet, ip: Ipv4Addr, port: u16) {
         IpPayload::Icmp(m) => m.id = port,
         IpPayload::Udp(u) => u.dst_port = port,
         IpPayload::Tcp(t) => t.dst_port = port,
-        IpPayload::Ospf(_) => {}
+        IpPayload::Ospf(_) | IpPayload::Gre(_) | IpPayload::Esp(_) => {}
     }
 }
 

@@ -449,12 +449,12 @@ mod tests {
         let mut t = acl_numbered_lab();
         let r1 = id(&t, "R1");
         let out = {
-            config(&mut t, r1, &["access-list 101 permit gre any any", "access-list 101 permit ip 10.0.0.0 any", "access-list 10 permit tcp any any", "ip access-list standard 5"]);
+            config(&mut t, r1, &["access-list 101 permit igmp any any", "access-list 101 permit ip 10.0.0.0 any", "access-list 10 permit tcp any any", "ip access-list standard 5"]);
             show(&mut t, r1, "show access-lists")
         };
         assert_eq!(out.trim(), "", "nothing was added");
         let log = t.console_snapshot(r1).unwrap().text;
-        assert!(log.contains("% Invalid input detected at 'gre'"), "{log}");
+        assert!(log.contains("% Invalid input detected at 'igmp'"), "{log}");
         assert!(log.contains("% Named access lists cannot be numbers"), "{log}");
         // A name stays the kind it was created as.
         config(&mut t, r1, &["ip access-list standard ONLY-STD", "exit", "ip access-list extended ONLY-STD"]);

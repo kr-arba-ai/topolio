@@ -25,6 +25,8 @@ export interface InterfaceView {
   link: LinkId | null;
   /** Router subinterfaces: index of the physical port. */
   parent: number | null;
+  /** Router tunnel interfaces: "GRE 203.0.113.1 → 198.51.100.1". */
+  tunnel: string | null;
   /** Router subinterfaces: VLAN of `encapsulation dot1Q`. */
   vlan: number | null;
   /** Switch ports: "access 10" or "trunk". */

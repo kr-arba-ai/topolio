@@ -126,6 +126,13 @@ pub struct RouterRuntime {
     pub nat: crate::nat::NatRuntime,
     /// How often each access list line matched (see `acl.rs`).
     pub acl_hits: crate::acl::AclHits,
+    /// IKE and IPsec security associations (see `crypto.rs`).
+    pub crypto: crate::crypto::CryptoRuntime,
+    /// Zone-based firewall sessions (see `firewall.rs`).
+    pub firewall: crate::firewall::FirewallRuntime,
+    /// Simulated time of the event being handled (set by the topology
+    /// before every call into the router).
+    pub now_ms: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -170,6 +177,12 @@ pub struct Router {
     /// `ip access-group`: lists bound to interfaces, by interface name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub acl_bindings: BTreeMap<String, crate::acl::AclBinding>,
+    /// IKE policies, keys, transform sets, crypto maps (see `crypto.rs`).
+    #[serde(default, skip_serializing_if = "crate::crypto::CryptoConfig::is_empty")]
+    pub crypto: crate::crypto::CryptoConfig,
+    /// Zones, class maps, policy maps, zone pairs (see `firewall.rs`).
+    #[serde(default, skip_serializing_if = "crate::firewall::FirewallConfig::is_empty")]
+    pub firewall: crate::firewall::FirewallConfig,
     #[serde(skip)]
     pub rt: RouterRuntime,
 }
@@ -178,10 +191,12 @@ fn yes() -> bool {
     true
 }
 
-enum SendOutcome {
+pub(crate) enum SendOutcome {
     Sent,
     ArpPending,
     NoRoute,
+    /// Held back on purpose (IPsec is still negotiating its keys).
+    Dropped,
 }
 
 impl Router {
@@ -201,6 +216,8 @@ impl Router {
             acls: BTreeMap::new(),
             named_acls: Vec::new(),
             acl_bindings: BTreeMap::new(),
+            crypto: Default::default(),
+            firewall: Default::default(),
             rt: RouterRuntime::default(),
         }
     }
@@ -224,6 +241,8 @@ impl Router {
             acls: BTreeMap::new(),
             named_acls: Vec::new(),
             acl_bindings: BTreeMap::new(),
+            crypto: Default::default(),
+            firewall: Default::default(),
             rt: RouterRuntime::default(),
         }
     }
@@ -259,9 +278,9 @@ impl Router {
 
     // ----- subinterfaces -------------------------------------------------
 
-    /// Number of physical ports (they come before the subinterfaces).
+    /// Number of physical ports (they come before subinterfaces and tunnels).
     pub fn physical_count(&self) -> usize {
-        self.interfaces.iter().take_while(|i| !i.is_subinterface()).count()
+        self.interfaces.iter().take_while(|i| !i.is_logical()).count()
     }
 
     /// Finds or creates subinterface `number` of a physical port.
@@ -276,7 +295,7 @@ impl Router {
         self.interfaces.push(sub);
         // Keep subinterfaces sorted by name after the physical ports.
         let first_sub = self.physical_count();
-        self.interfaces[first_sub..].sort_by_key(|i| sub_sort_key(&i.name));
+        self.interfaces[first_sub..].sort_by_key(crate::tunnel::logical_sort_key);
         self.renumber(&before);
         self.refresh_subinterfaces();
         self.interfaces.iter().position(|i| i.name == name).unwrap_or(first_sub)
@@ -296,6 +315,8 @@ impl Router {
 
     /// Drops per-interface settings kept by name (OSPF cost, NAT role).
     pub fn forget_iface_settings(&mut self, name: &str) {
+        self.crypto.bindings.remove(name);
+        self.firewall.members.remove(name);
         self.ospf_ifaces.remove(name);
         self.nat.inside.retain(|n| n != name);
         self.nat.outside.retain(|n| n != name);
@@ -303,7 +324,7 @@ impl Router {
     }
 
     /// Re-points static routes and ARP entries after interfaces moved.
-    fn renumber(&mut self, before: &[String]) {
+    pub(crate) fn renumber(&mut self, before: &[String]) {
         let new_index = |old: usize| before.get(old).and_then(|n| self.interfaces.iter().position(|i| &i.name == n));
         let routes: Vec<StaticRoute> = self
             .static_routes
@@ -330,6 +351,9 @@ impl Router {
     /// has a VLAN (`encapsulation dot1Q`). Called after link changes.
     pub fn refresh_subinterfaces(&mut self) {
         for i in self.physical_count()..self.interfaces.len() {
+            if self.interfaces[i].is_tunnel() {
+                continue;
+            }
             let parent = self.interfaces[i].parent.unwrap_or(0);
             let up = self.interfaces[parent].oper_up && self.interfaces[i].admin_up && self.interfaces[i].dot1q.is_some();
             if !up && self.interfaces[i].oper_up {
@@ -436,9 +460,16 @@ impl Router {
 
     /// Longest-prefix match.
     pub fn lookup(&self, dst: Ipv4Addr) -> Option<Route> {
+        self.lookup_in(dst, false)
+    }
+
+    /// Longest-prefix match; `underlay` leaves out routes through tunnels
+    /// (used for the outer packets of a tunnel).
+    fn lookup_in(&self, dst: Ipv4Addr, underlay: bool) -> Option<Route> {
         self.routing_table()
             .into_iter()
             .filter(|r| addr::network(dst, r.mask) == r.network)
+            .filter(|r| !underlay || r.iface.is_none_or(|i| !self.interfaces[i].is_tunnel()))
             .max_by_key(|r| {
                 // Local (/32) beats connected; after that lower distance wins.
                 let local = r.source == RouteSource::Local;
@@ -448,10 +479,19 @@ impl Router {
 
     /// Resolves a destination to (outgoing interface, IP to ARP for).
     pub fn resolve_next_hop(&self, dst: Ipv4Addr) -> Option<(usize, Ipv4Addr)> {
+        self.resolve_in(dst, false)
+    }
+
+    /// Like [`Router::resolve_next_hop`], but never through a tunnel.
+    pub fn resolve_underlay(&self, dst: Ipv4Addr) -> Option<(usize, Ipv4Addr)> {
+        self.resolve_in(dst, true)
+    }
+
+    fn resolve_in(&self, dst: Ipv4Addr, underlay: bool) -> Option<(usize, Ipv4Addr)> {
         let mut target = dst;
         // Recursive static routes are followed a few levels deep at most.
         for _ in 0..8 {
-            let route = self.lookup(target)?;
+            let route = self.lookup_in(target, underlay)?;
             match (route.source, route.iface, route.next_hop) {
                 (RouteSource::Connected | RouteSource::Local, Some(i), _) => return Some((i, target)),
                 (RouteSource::Static, Some(i), None) => return Some((i, target)),
@@ -522,7 +562,7 @@ impl Router {
         }
     }
 
-    fn handle_ipv4(&mut self, iface: usize, src_mac: MacAddr, mut pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
+    pub(crate) fn handle_ipv4(&mut self, iface: usize, src_mac: MacAddr, mut pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
         if pkt.dst.is_multicast() {
             match &pkt.payload {
                 IpPayload::Udp(UdpDatagram { dst_port: HSRP_PORT, data: UdpData::Hsrp(msg), .. }) if pkt.dst == ALL_ROUTERS_IP => {
@@ -547,6 +587,13 @@ impl Router {
             self.nat_inbound(&mut pkt, now);
         }
         if self.owns_ip(pkt.dst) || pkt.dst == Ipv4Addr::BROADCAST {
+            // Zone-based firewall: traffic to the router itself ("self" zone).
+            if pkt.dst != Ipv4Addr::BROADCAST {
+                if let Err(reason) = self.firewall_check(iface, None, &pkt, now) {
+                    self.drop_silently(iface, src_mac, &pkt, reason, actions);
+                    return;
+                }
+            }
             self.deliver_local(iface, src_mac, pkt, now, actions);
             return;
         }
@@ -560,6 +607,15 @@ impl Router {
         }
         let mut forwarded = pkt.clone();
         forwarded.ttl -= 1;
+        // Zone-based firewall, on the addresses as the inside sees them
+        // (outside traffic was translated back by NAT above).
+        let out = self.resolve_next_hop(forwarded.dst).map(|(i, _)| i);
+        if let Some(out) = out {
+            if let Err(reason) = self.firewall_check(iface, Some(out), &pkt, now) {
+                self.drop_silently(iface, src_mac, &pkt, reason, actions);
+                return;
+            }
+        }
         // NAT: inside -> outside is translated after routing.
         if self.nat_is_inside(iface) {
             let out = self.resolve_next_hop(forwarded.dst).map(|(i, _)| i);
@@ -587,6 +643,12 @@ impl Router {
         self.send_icmp_error(pkt, IcmpType::DestinationUnreachable, actions);
     }
 
+    /// A packet dropped without telling the sender (the firewall does this).
+    fn drop_silently(&mut self, iface: usize, src_mac: MacAddr, pkt: &Ipv4Packet, reason: String, actions: &mut Vec<Action>) {
+        let frame = Frame::new(src_mac, self.interfaces[iface].mac, FramePayload::Ipv4(pkt.clone()));
+        actions.push(Action::Dropped { iface, frame, reason });
+    }
+
     fn deliver_local(&mut self, iface: usize, src_mac: MacAddr, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
         match pkt.payload {
             IpPayload::Udp(UdpDatagram { dst_port: RIP_PORT, data: UdpData::Rip(msg), .. }) => {
@@ -599,6 +661,11 @@ impl Router {
             IpPayload::Udp(UdpDatagram { dst_port: NTP_PORT, data: UdpData::Ntp(msg), .. }) => {
                 self.ntp_response(pkt.src, &msg, now)
             }
+            IpPayload::Udp(UdpDatagram { dst_port: ISAKMP_PORT, data: UdpData::Isakmp(msg), .. }) => {
+                self.isakmp_receive(iface, pkt.src, pkt.dst, msg, now, actions)
+            }
+            IpPayload::Gre(inner) => self.gre_receive(pkt.src, pkt.dst, *inner, now, actions),
+            IpPayload::Esp(esp) => self.esp_receive(iface, src_mac, pkt.src, esp, now, actions),
             IpPayload::Udp(_) | IpPayload::Tcp(_) => {}
             IpPayload::Icmp(msg) => match msg.kind {
                 IcmpType::EchoRequest => {
@@ -639,9 +706,24 @@ impl Router {
     }
 
     /// Routes a packet and hands it to the link layer.
-    fn send_ip(&mut self, pkt: Ipv4Packet, actions: &mut Vec<Action>) -> SendOutcome {
+    pub(crate) fn send_ip(&mut self, pkt: Ipv4Packet, actions: &mut Vec<Action>) -> SendOutcome {
         let Some((iface, next_hop)) = self.resolve_next_hop(pkt.dst) else {
             return SendOutcome::NoRoute;
+        };
+        self.send_ip_via(iface, next_hop, pkt, actions)
+    }
+
+    /// Sends a routed packet out of `iface` towards `next_hop`: through a
+    /// tunnel, through IPsec when a crypto map wants it protected, or
+    /// straight onto the wire (resolving the next hop with ARP).
+    pub(crate) fn send_ip_via(&mut self, iface: usize, next_hop: Ipv4Addr, pkt: Ipv4Packet, actions: &mut Vec<Action>) -> SendOutcome {
+        if self.interfaces[iface].is_tunnel() {
+            return self.tunnel_send(iface, pkt, actions);
+        }
+        let pkt = match self.crypto_outbound(iface, pkt, actions) {
+            crate::crypto::Outbound::Clear(pkt) => pkt,
+            crate::crypto::Outbound::Protected(esp) => return self.send_ip(esp, actions),
+            crate::crypto::Outbound::Held => return SendOutcome::Dropped,
         };
         let ifc = &self.interfaces[iface];
         if let Some(entry) = self.rt.arp.get(&next_hop) {
@@ -723,6 +805,12 @@ impl Router {
                 self.ospf_tick(now, &mut actions);
                 self.rip_tick(now, &mut actions);
                 self.nat_tick(now, &mut actions);
+                // A tunnel follows its underlay route (which OSPF may have changed).
+                if self.refresh_tunnels(&mut actions) {
+                    actions.push(Action::ConfigChanged);
+                }
+                self.crypto_tick(now, &mut actions);
+                self.firewall_tick(now);
             }
             _ => {}
         }
@@ -836,10 +924,4 @@ pub fn boot_banner() -> String {
          {ROUTER_PORT_COUNT} Gigabit Ethernet interfaces\n\n\n\
          Press RETURN to get started!\n\n"
     )
-}
-
-/// Sorts `Gi0/0.20` before `Gi0/0.100` and after `Gi0/0.3`.
-fn sub_sort_key(name: &str) -> (String, u32) {
-    let (base, number) = name.rsplit_once('.').unwrap_or((name, "0"));
-    (base.to_string(), number.parse().unwrap_or(0))
 }

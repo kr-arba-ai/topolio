@@ -198,6 +198,83 @@ pub enum Cmd {
     ShowIpNatStatistics,
     ShowAccessLists,
     ClearIpNatTranslations,
+    // GRE tunnels (routers)
+    InterfaceTunnel,
+    NoInterfaceTunnel,
+    TunnelSource,
+    NoTunnelSource,
+    TunnelDestination,
+    NoTunnelDestination,
+    TunnelModeGre,
+    TunnelProtection,
+    NoTunnelProtection,
+    // IPsec (routers)
+    CryptoIsakmpPolicy,
+    NoCryptoIsakmpPolicy,
+    IsakmpEncryption,
+    IsakmpHash,
+    IsakmpAuthentication,
+    IsakmpGroup,
+    IsakmpLifetime,
+    CryptoIsakmpKey,
+    NoCryptoIsakmpKey,
+    CryptoTransformSet,
+    NoCryptoTransformSet,
+    TransformModeTunnel,
+    TransformModeTransport,
+    CryptoIpsecProfile,
+    NoCryptoIpsecProfile,
+    CryptoMap,
+    NoCryptoMap,
+    SetPeer,
+    NoSetPeer,
+    SetTransformSet,
+    NoSetTransformSet,
+    MatchAddress,
+    NoMatchAddress,
+    CryptoMapIface,
+    NoCryptoMapIface,
+    ShowCryptoIsakmpSa,
+    ShowCryptoIsakmpPolicy,
+    ShowCryptoIpsecSa,
+    ShowCryptoTransformSet,
+    ShowCryptoMap,
+    ShowCryptoSession,
+    ClearCryptoSa,
+    ClearCryptoIsakmp,
+    // zone-based firewall (routers)
+    ZoneSecurity,
+    NoZoneSecurity,
+    ZoneDescription,
+    ZoneMember,
+    NoZoneMember,
+    /// `class-map type inspect match-any NAME`.
+    ClassMapInspect,
+    /// `class-map type inspect [match-all] NAME` (IOS default: match-all).
+    ClassMapInspectAll,
+    NoClassMapInspect,
+    MatchProtocol,
+    NoMatchProtocol,
+    MatchAccessGroup,
+    NoMatchAccessGroup,
+    PolicyMapInspect,
+    NoPolicyMapInspect,
+    PolicyClass,
+    NoPolicyClass,
+    PolicyClassDefault,
+    FwInspect,
+    FwPass,
+    FwDrop,
+    ZonePair,
+    NoZonePair,
+    ServicePolicyInspect,
+    NoServicePolicyInspect,
+    ShowZoneSecurity,
+    ShowZonePairSecurity,
+    ShowPolicyMapInspect,
+    ShowPolicyMapSessions,
+    ShowClassMapInspect,
+    ClearZonePairSessions,
 }
 
 /// One token of a command pattern. The `&str`s are `?` help texts.
@@ -836,10 +913,234 @@ static PORT_SECURITY_PRIV: &[Spec] = &[
     spec(Cmd::ClearPortSecurity, &[CLEAR, PORT_SECURITY, Kw("sticky", "Clear sticky secure addresses")]),
 ];
 
+// ----- GRE tunnels ---------------------------------------------------------
+
+const TUNNEL_NAMED: Tok = Named("tunnel", 0, 2_147_483_647);
+const TUNNEL: Tok = Kw("tunnel", "protocol-over-protocol tunneling");
+
+static TUNNEL_GLOBAL: &[Spec] = &[
+    // `interface tunnel 0` is joined into `tunnel0` by the tokenizer; the
+    // keyword form only shows up in `?` help.
+    spec(Cmd::InterfaceTunnel, &[SELECT_IFACE, TUNNEL_NAMED]),
+    spec(Cmd::InterfaceTunnel, &[SELECT_IFACE, Kw("tunnel", "Tunnel interface"), Num(0, 2_147_483_647, "Tunnel interface number")]),
+    spec(Cmd::NoInterfaceTunnel, &[NO, SELECT_IFACE, TUNNEL_NAMED]),
+];
+
+static TUNNEL_INTERFACE: &[Spec] = &[
+    spec(Cmd::TunnelSource, &[TUNNEL, Kw("source", "source of tunnel packets"), Iface]),
+    spec(Cmd::TunnelSource, &[TUNNEL, Kw("source", "source of tunnel packets"), Ip("ip address")]),
+    spec(Cmd::NoTunnelSource, &[NO, TUNNEL, Kw("source", "source of tunnel packets")]),
+    spec(Cmd::TunnelDestination, &[TUNNEL, Kw("destination", "destination of tunnel"), Ip("ip address")]),
+    spec(Cmd::NoTunnelDestination, &[NO, TUNNEL, Kw("destination", "destination of tunnel")]),
+    spec(
+        Cmd::TunnelModeGre,
+        &[TUNNEL, Kw("mode", "tunnel encapsulation method"), Kw("gre", "generic route encapsulation protocol"), Kw("ip", "over IP")],
+    ),
+    spec(
+        Cmd::TunnelProtection,
+        &[TUNNEL, Kw("protection", "Enable tunnel protection"), Kw("ipsec", "Use ipsec protection"), Kw("profile", "Determine the ipsec policy profile to use"), Word("Profile name")],
+    ),
+    spec(Cmd::NoTunnelProtection, &[NO, TUNNEL, Kw("protection", "Enable tunnel protection")]),
+    spec(Cmd::NoTunnelProtection, &[NO, TUNNEL, Kw("protection", "Enable tunnel protection"), Kw("ipsec", "Use ipsec protection"), Kw("profile", "Determine the ipsec policy profile to use"), Word("Profile name")]),
+];
+
+// ----- IPsec ---------------------------------------------------------------
+
+const CRYPTO: Tok = Kw("crypto", "Encryption module");
+const ISAKMP: Tok = Kw("isakmp", "Configure ISAKMP policy");
+const IPSEC: Tok = Kw("ipsec", "Configure IPSEC policy");
+const CRYPTO_MAP: Tok = Kw("map", "Enter a crypto map");
+const TRANSFORM_SET: Tok = Kw("transform-set", "Define transform and settings");
+const PROFILE: Tok = Kw("profile", "Configure an ipsec policy profile");
+const SET: Tok = Kw("set", "Set values for encryption/decryption");
+const MATCH: Tok = Kw("match", "Match values");
+const SHOW_CRYPTO: Tok = Kw("crypto", "Encryption module");
+
+static CRYPTO_GLOBAL: &[Spec] = &[
+    spec(Cmd::CryptoIsakmpPolicy, &[CRYPTO, ISAKMP, Kw("policy", "Set policy for an ISAKMP protection suite"), Num(1, 10000, "Priority of protection suite")]),
+    spec(Cmd::NoCryptoIsakmpPolicy, &[NO, CRYPTO, ISAKMP, Kw("policy", "Set policy for an ISAKMP protection suite"), Num(1, 10000, "Priority of protection suite")]),
+    spec(Cmd::CryptoIsakmpKey, &[CRYPTO, ISAKMP, Kw("key", "Set pre-shared key for remote peer"), Word("pre-shared key"), Kw("address", "define shared key with IP address"), Ip("Peer IP address")]),
+    spec(Cmd::CryptoIsakmpKey, &[CRYPTO, ISAKMP, Kw("key", "Set pre-shared key for remote peer"), Word("pre-shared key"), Kw("address", "define shared key with IP address"), Ip("Peer IP address"), Ip("Peer IP subnet mask")]),
+    spec(Cmd::NoCryptoIsakmpKey, &[NO, CRYPTO, ISAKMP, Kw("key", "Set pre-shared key for remote peer"), Word("pre-shared key"), Kw("address", "define shared key with IP address"), Ip("Peer IP address")]),
+    spec(Cmd::NoCryptoIsakmpKey, &[NO, CRYPTO, ISAKMP, Kw("key", "Set pre-shared key for remote peer"), Word("pre-shared key"), Kw("address", "define shared key with IP address"), Ip("Peer IP address"), Ip("Peer IP subnet mask")]),
+    spec(Cmd::CryptoTransformSet, &[CRYPTO, IPSEC, TRANSFORM_SET, Word("Transform set tag"), Line("Transforms: esp-aes [128|192|256] | esp-3des | esp-des, then esp-sha-hmac | esp-md5-hmac | esp-sha256-hmac")]),
+    spec(Cmd::NoCryptoTransformSet, &[NO, CRYPTO, IPSEC, TRANSFORM_SET, Word("Transform set tag")]),
+    spec(Cmd::CryptoIpsecProfile, &[CRYPTO, IPSEC, PROFILE, Word("Profile name")]),
+    spec(Cmd::NoCryptoIpsecProfile, &[NO, CRYPTO, IPSEC, PROFILE, Word("Profile name")]),
+    spec(Cmd::CryptoMap, &[CRYPTO, CRYPTO_MAP, Word("Crypto map tag"), Num(1, 65535, "Sequence to insert into crypto map entry")]),
+    spec(Cmd::CryptoMap, &[CRYPTO, CRYPTO_MAP, Word("Crypto map tag"), Num(1, 65535, "Sequence to insert into crypto map entry"), Kw("ipsec-isakmp", "IPSEC w/ISAKMP")]),
+    spec(Cmd::NoCryptoMap, &[NO, CRYPTO, CRYPTO_MAP, Word("Crypto map tag")]),
+    spec(Cmd::NoCryptoMap, &[NO, CRYPTO, CRYPTO_MAP, Word("Crypto map tag"), Num(1, 65535, "Sequence to insert into crypto map entry")]),
+];
+
+// `exit`, `end` and `do` of the security sub-modes.
+const MODE_EXIT: Spec = spec(Cmd::Exit, &[CONFIG_EXIT]);
+const MODE_END: Spec = spec(Cmd::End, &[CONFIG_END]);
+const MODE_DO: Spec = spec(Cmd::Do, &[DO, Line("Exec Command")]);
+
+static ISAKMP_POLICY_MODE: &[Spec] = &[
+    spec(Cmd::IsakmpEncryption, &[Kw("encryption", "Set encryption algorithm for protection suite"), Word("des | 3des | aes")]),
+    spec(Cmd::IsakmpEncryption, &[Kw("encryption", "Set encryption algorithm for protection suite"), Word("aes"), Num(128, 256, "Key size: 128, 192 or 256")]),
+    spec(Cmd::IsakmpHash, &[Kw("hash", "Set hash algorithm for protection suite"), Word("sha | md5 | sha256")]),
+    spec(Cmd::IsakmpAuthentication, &[Kw("authentication", "Set authentication method for protection suite"), Word("pre-share | rsa-sig")]),
+    spec(Cmd::IsakmpGroup, &[Kw("group", "Set the Diffie-Hellman group"), Num(1, 24, "Diffie-Hellman group: 1, 2, 5 or 14")]),
+    spec(Cmd::IsakmpLifetime, &[Kw("lifetime", "Set lifetime for ISAKMP security association"), Num(60, 86400, "lifetime in seconds")]),
+    MODE_EXIT,
+    MODE_END,
+    MODE_DO,
+];
+
+static TRANSFORM_SET_MODE: &[Spec] = &[
+    spec(Cmd::TransformModeTunnel, &[Kw("mode", "encapsulation mode (transport/tunnel)"), Kw("tunnel", "tunnel (datagram encapsulation) mode")]),
+    spec(Cmd::TransformModeTransport, &[Kw("mode", "encapsulation mode (transport/tunnel)"), Kw("transport", "transport (payload encapsulation) mode")]),
+    MODE_EXIT,
+    MODE_END,
+    MODE_DO,
+];
+
+static CRYPTO_MAP_MODE: &[Spec] = &[
+    spec(Cmd::SetPeer, &[SET, Kw("peer", "Allowed Encryption/Decryption peer"), Ip("IP address of peer")]),
+    spec(Cmd::NoSetPeer, &[NO, SET, Kw("peer", "Allowed Encryption/Decryption peer")]),
+    spec(Cmd::NoSetPeer, &[NO, SET, Kw("peer", "Allowed Encryption/Decryption peer"), Ip("IP address of peer")]),
+    spec(Cmd::SetTransformSet, &[SET, TRANSFORM_SET, Word("Proposal tag")]),
+    spec(Cmd::NoSetTransformSet, &[NO, SET, TRANSFORM_SET]),
+    spec(Cmd::MatchAddress, &[MATCH, Kw("address", "Match address of packets to encrypt"), Word("IP access-list number or name")]),
+    spec(Cmd::NoMatchAddress, &[NO, MATCH, Kw("address", "Match address of packets to encrypt")]),
+    MODE_EXIT,
+    MODE_END,
+    MODE_DO,
+];
+
+static IPSEC_PROFILE_MODE: &[Spec] = &[
+    spec(Cmd::SetTransformSet, &[SET, TRANSFORM_SET, Word("Proposal tag")]),
+    spec(Cmd::NoSetTransformSet, &[NO, SET, TRANSFORM_SET]),
+    MODE_EXIT,
+    MODE_END,
+    MODE_DO,
+];
+
+static CRYPTO_INTERFACE: &[Spec] = &[
+    spec(Cmd::CryptoMapIface, &[CRYPTO, CRYPTO_MAP, Word("Crypto map tag")]),
+    spec(Cmd::NoCryptoMapIface, &[NO, CRYPTO, CRYPTO_MAP]),
+    spec(Cmd::NoCryptoMapIface, &[NO, CRYPTO, CRYPTO_MAP, Word("Crypto map tag")]),
+];
+
+static CRYPTO_EXEC: &[Spec] = &[
+    spec(Cmd::ShowCryptoIsakmpSa, &[SHOW, SHOW_CRYPTO, Kw("isakmp", "Show ISAKMP"), Kw("sa", "ISAKMP Security Associations")]),
+    spec(Cmd::ShowCryptoIsakmpPolicy, &[SHOW, SHOW_CRYPTO, Kw("isakmp", "Show ISAKMP"), Kw("policy", "ISAKMP policies")]),
+    spec(Cmd::ShowCryptoIpsecSa, &[SHOW, SHOW_CRYPTO, Kw("ipsec", "Show IPSEC policy"), Kw("sa", "IPSEC SA table")]),
+    spec(Cmd::ShowCryptoTransformSet, &[SHOW, SHOW_CRYPTO, Kw("ipsec", "Show IPSEC policy"), Kw("transform-set", "Crypto transform sets")]),
+    spec(Cmd::ShowCryptoMap, &[SHOW, SHOW_CRYPTO, Kw("map", "Crypto maps")]),
+    spec(Cmd::ShowCryptoSession, &[SHOW, SHOW_CRYPTO, Kw("session", "Show crypto sessions (tunnels)")]),
+];
+
+static CRYPTO_PRIV: &[Spec] = &[
+    spec(Cmd::ClearCryptoSa, &[CLEAR, Kw("crypto", "Clear crypto"), Kw("sa", "Clear all IPSEC security associations")]),
+    spec(Cmd::ClearCryptoIsakmp, &[CLEAR, Kw("crypto", "Clear crypto"), Kw("isakmp", "Flush the ISAKMP database")]),
+];
+
+// ----- zone-based firewall -------------------------------------------------
+
+const ZONE: Tok = Kw("zone", "FW with zoning");
+const SECURITY: Tok = Kw("security", "Security zone");
+const ZONE_NAME: Tok = Word("Name of the zone");
+const CLASS_MAP: Tok = Kw("class-map", "Configure CPL Class Map");
+const POLICY_MAP: Tok = Kw("policy-map", "Configure CPL Policy Map");
+const TYPE: Tok = Kw("type", "type of the map");
+const INSPECT: Tok = Kw("inspect", "Configure a firewall map");
+const ZONE_PAIR: Tok = Kw("zone-pair", "Zone pair command");
+
+static FIREWALL_GLOBAL: &[Spec] = &[
+    spec(Cmd::ZoneSecurity, &[ZONE, SECURITY, ZONE_NAME]),
+    spec(Cmd::NoZoneSecurity, &[NO, ZONE, SECURITY, ZONE_NAME]),
+    spec(Cmd::ClassMapInspect, &[CLASS_MAP, TYPE, INSPECT, Kw("match-any", "Logical-OR all matching statements under this classmap"), Word("class-map name")]),
+    spec(Cmd::ClassMapInspectAll, &[CLASS_MAP, TYPE, INSPECT, Kw("match-all", "Logical-AND all matching statements under this classmap"), Word("class-map name")]),
+    spec(Cmd::ClassMapInspectAll, &[CLASS_MAP, TYPE, INSPECT, Word("class-map name")]),
+    spec(Cmd::NoClassMapInspect, &[NO, CLASS_MAP, TYPE, INSPECT, Word("class-map name")]),
+    spec(Cmd::PolicyMapInspect, &[POLICY_MAP, TYPE, INSPECT, Word("policy-map name")]),
+    spec(Cmd::NoPolicyMapInspect, &[NO, POLICY_MAP, TYPE, INSPECT, Word("policy-map name")]),
+    spec(
+        Cmd::ZonePair,
+        &[ZONE_PAIR, SECURITY, Word("Name of the zone-pair"), Kw("source", "Source zone"), ZONE_NAME, Kw("destination", "Destination zone"), ZONE_NAME],
+    ),
+    spec(Cmd::NoZonePair, &[NO, ZONE_PAIR, SECURITY, Word("Name of the zone-pair")]),
+];
+
+static ZONE_MODE: &[Spec] = &[
+    spec(Cmd::ZoneDescription, &[Kw("description", "Zone description"), Line("Up to 200 characters describing this zone")]),
+    MODE_EXIT,
+    MODE_END,
+    MODE_DO,
+];
+
+static CLASS_MAP_MODE: &[Spec] = &[
+    spec(Cmd::MatchProtocol, &[MATCH, Kw("protocol", "Protocol"), Word("icmp | tcp | udp | http | dns | ntp")]),
+    spec(Cmd::NoMatchProtocol, &[NO, MATCH, Kw("protocol", "Protocol"), Word("icmp | tcp | udp | http | dns | ntp")]),
+    spec(Cmd::MatchAccessGroup, &[MATCH, Kw("access-group", "Access group"), Num(1, 199, "Access list index")]),
+    spec(Cmd::MatchAccessGroup, &[MATCH, Kw("access-group", "Access group"), Kw("name", "Named Access List"), Word("Access List name")]),
+    spec(Cmd::NoMatchAccessGroup, &[NO, MATCH, Kw("access-group", "Access group"), Num(1, 199, "Access list index")]),
+    spec(Cmd::NoMatchAccessGroup, &[NO, MATCH, Kw("access-group", "Access group"), Kw("name", "Named Access List"), Word("Access List name")]),
+    MODE_EXIT,
+    MODE_END,
+    MODE_DO,
+];
+
+const CLASS: Tok = Kw("class", "policy criteria");
+
+static POLICY_MAP_MODE: &[Spec] = &[
+    spec(Cmd::PolicyClass, &[CLASS, TYPE, INSPECT, Word("class-map name")]),
+    spec(Cmd::NoPolicyClass, &[NO, CLASS, TYPE, INSPECT, Word("class-map name")]),
+    spec(Cmd::PolicyClassDefault, &[CLASS, Kw("class-default", "System default class matching otherwise unclassified packets")]),
+    MODE_EXIT,
+    MODE_END,
+    MODE_DO,
+];
+
+static POLICY_CLASS_MODE: &[Spec] = &[
+    spec(Cmd::FwInspect, &[Kw("inspect", "Context-based Access Control Engine")]),
+    spec(Cmd::FwPass, &[Kw("pass", "Pass the packet")]),
+    spec(Cmd::FwDrop, &[Kw("drop", "Drop the packet")]),
+    spec(Cmd::FwDrop, &[Kw("drop", "Drop the packet"), Kw("log", "Log the dropped packet")]),
+    spec(Cmd::Exit, &[Kw("exit", "Exit from class action configuration mode")]),
+    MODE_END,
+    MODE_DO,
+];
+
+static ZONE_PAIR_MODE: &[Spec] = &[
+    spec(Cmd::ServicePolicyInspect, &[Kw("service-policy", "Configure CBAC Service Policy"), TYPE, INSPECT, Word("policy-map name")]),
+    spec(Cmd::NoServicePolicyInspect, &[NO, Kw("service-policy", "Configure CBAC Service Policy"), TYPE, INSPECT]),
+    spec(Cmd::NoServicePolicyInspect, &[NO, Kw("service-policy", "Configure CBAC Service Policy"), TYPE, INSPECT, Word("policy-map name")]),
+    MODE_EXIT,
+    MODE_END,
+    MODE_DO,
+];
+
+static FIREWALL_INTERFACE: &[Spec] = &[
+    spec(Cmd::ZoneMember, &[Kw("zone-member", "Apply zone name"), SECURITY, ZONE_NAME]),
+    spec(Cmd::NoZoneMember, &[NO, Kw("zone-member", "Apply zone name"), SECURITY]),
+    spec(Cmd::NoZoneMember, &[NO, Kw("zone-member", "Apply zone name"), SECURITY, ZONE_NAME]),
+];
+
+static FIREWALL_EXEC: &[Spec] = &[
+    spec(Cmd::ShowZoneSecurity, &[SHOW, ZONE, Kw("security", "Zone security")]),
+    spec(Cmd::ShowZonePairSecurity, &[SHOW, ZONE_PAIR, Kw("security", "Zone pair security")]),
+    spec(Cmd::ShowPolicyMapInspect, &[SHOW, POLICY_MAP, TYPE, INSPECT]),
+    spec(Cmd::ShowPolicyMapSessions, &[SHOW, POLICY_MAP, TYPE, INSPECT, ZONE_PAIR]),
+    spec(Cmd::ShowPolicyMapSessions, &[SHOW, POLICY_MAP, TYPE, INSPECT, ZONE_PAIR, Kw("sessions", "Inspect sessions")]),
+    spec(Cmd::ShowClassMapInspect, &[SHOW, CLASS_MAP, TYPE, INSPECT]),
+];
+
+static FIREWALL_PRIV: &[Spec] = &[spec(
+    Cmd::ClearZonePairSessions,
+    &[CLEAR, ZONE_PAIR, Kw("inspect", "Inspect"), Kw("sessions", "Clear inspect sessions")],
+)];
+
 pub fn specs_for(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
     use Platform::*;
     let groups: &[&'static [Spec]] = match (platform, mode) {
-        (Router, CliMode::UserExec) => &[EXEC_COMMON, ROUTER_EXEC, ROUTING_EXEC, NAT_EXEC, ACL_EXEC, STANDBY_EXEC, CLOCK_EXEC],
+        (Router, CliMode::UserExec) => {
+            &[EXEC_COMMON, ROUTER_EXEC, ROUTING_EXEC, NAT_EXEC, ACL_EXEC, STANDBY_EXEC, CLOCK_EXEC, CRYPTO_EXEC, FIREWALL_EXEC]
+        }
         (Router, CliMode::PrivExec) => &[
             EXEC_COMMON,
             ROUTER_EXEC,
@@ -848,18 +1149,52 @@ pub fn specs_for(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
             ACL_EXEC,
             STANDBY_EXEC,
             CLOCK_EXEC,
+            CRYPTO_EXEC,
+            FIREWALL_EXEC,
             PRIV_ONLY,
             ROUTER_PRIV,
             ROUTING_PRIV,
             NAT_PRIV,
             ACL_PRIV,
+            CRYPTO_PRIV,
+            FIREWALL_PRIV,
         ],
         (Router, CliMode::GlobalConfig) => {
-            &[GLOBAL_COMMON, ROUTER_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL, CLOCK_GLOBAL, ROUTING_GLOBAL, NAT_GLOBAL, ACL_GLOBAL]
+            &[
+                GLOBAL_COMMON,
+                ROUTER_GLOBAL,
+                ROUTE_NEXT_HOP,
+                DHCP_GLOBAL,
+                CLOCK_GLOBAL,
+                ROUTING_GLOBAL,
+                NAT_GLOBAL,
+                ACL_GLOBAL,
+                TUNNEL_GLOBAL,
+                CRYPTO_GLOBAL,
+                FIREWALL_GLOBAL,
+            ]
         }
-        (Router, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => {
-            &[ROUTER_INTERFACE, IP_INTERFACE, ACL_INTERFACE, OSPF_INTERFACE, NAT_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON]
-        }
+        (Router, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => &[
+            ROUTER_INTERFACE,
+            IP_INTERFACE,
+            ACL_INTERFACE,
+            OSPF_INTERFACE,
+            NAT_INTERFACE,
+            HSRP_INTERFACE,
+            TUNNEL_INTERFACE,
+            CRYPTO_INTERFACE,
+            FIREWALL_INTERFACE,
+            INTERFACE_COMMON,
+        ],
+        (Router, CliMode::IsakmpPolicy(_)) => &[ISAKMP_POLICY_MODE],
+        (Router, CliMode::TransformSet(_)) => &[TRANSFORM_SET_MODE],
+        (Router, CliMode::CryptoMap(_)) => &[CRYPTO_MAP_MODE],
+        (Router, CliMode::IpsecProfile(_)) => &[IPSEC_PROFILE_MODE],
+        (Router, CliMode::ZoneConfig(_)) => &[ZONE_MODE],
+        (Router, CliMode::ClassMapConfig(_)) => &[CLASS_MAP_MODE],
+        (Router, CliMode::PolicyMapConfig(_)) => &[POLICY_MAP_MODE],
+        (Router, CliMode::PolicyClassConfig(..)) => &[POLICY_CLASS_MODE],
+        (Router, CliMode::ZonePairConfig(_)) => &[ZONE_PAIR_MODE],
         (Router | L3Switch, CliMode::RouterOspf) => &[OSPF_ROUTER, ROUTER_MODE_COMMON],
         (Router | L3Switch, CliMode::RouterRip) => &[RIP_ROUTER, ROUTER_MODE_COMMON],
         (Router | L3Switch, CliMode::AclConfig(..)) => &[ACL_MODE],
@@ -952,6 +1287,12 @@ fn merge_split_interface_names(tokens: Vec<Token>) -> Vec<Token> {
                 && ["gigabitethernet", "fastethernet"].iter().any(|k| k.starts_with(&lower));
             let is_port = token.text.starts_with(|c: char| c.is_ascii_digit()) && token.text.contains('/');
             if prev_is_type && is_port {
+                prev.text.push_str(&token.text);
+                continue;
+            }
+            // `interface tunnel 0` -> `tunnel0`.
+            let prev_is_tunnel = lower.len() >= 2 && "tunnel".starts_with(&lower);
+            if prev_is_tunnel && !token.text.is_empty() && token.text.chars().all(|c| c.is_ascii_digit()) {
                 prev.text.push_str(&token.text);
                 continue;
             }

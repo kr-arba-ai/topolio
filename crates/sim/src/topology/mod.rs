@@ -624,7 +624,7 @@ impl Topology {
         self.rt.events.push(SimEvent::Packet(PacketEvent {
             id: self.rt.next_packet_id,
             time_ms: self.rt.now_ms,
-            kind: crate::PacketKind::Drop,
+            kind: if reason.starts_with(crate::firewall::DROP_PREFIX) { crate::PacketKind::Firewall } else { crate::PacketKind::Drop },
             link,
             from_device: at.device,
             from_iface: iface.clone(),

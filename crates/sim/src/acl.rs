@@ -37,6 +37,10 @@ pub enum AclProto {
     Icmp,
     Tcp,
     Udp,
+    /// GRE tunnel packets (protocol 47), used to pick GRE for IPsec.
+    Gre,
+    /// IPsec ESP (protocol 50).
+    Esp,
 }
 
 impl AclProto {
@@ -46,6 +50,20 @@ impl AclProto {
             AclProto::Icmp => "icmp",
             AclProto::Tcp => "tcp",
             AclProto::Udp => "udp",
+            AclProto::Gre => "gre",
+            AclProto::Esp => "esp",
+        }
+    }
+
+    /// IP protocol number (0 stands for "any IP").
+    pub fn number(self) -> u8 {
+        match self {
+            AclProto::Ip => 0,
+            AclProto::Icmp => 1,
+            AclProto::Tcp => 6,
+            AclProto::Udp => 17,
+            AclProto::Gre => 47,
+            AclProto::Esp => 50,
         }
     }
 }
@@ -96,6 +114,7 @@ const PORT_NAMES: &[(&str, u16)] = &[
     ("pop3", 110),
     ("ntp", 123),
     ("snmp", 161),
+    ("isakmp", 500),
     ("rip", 520),
 ];
 
@@ -178,7 +197,7 @@ pub struct AclEntry {
     pub seq: u32,
 }
 
-fn wildcard_matches(network: Ipv4Addr, wildcard: Ipv4Addr, ip: Ipv4Addr) -> bool {
+pub(crate) fn wildcard_matches(network: Ipv4Addr, wildcard: Ipv4Addr, ip: Ipv4Addr) -> bool {
     let care = !u32::from(wildcard);
     u32::from(ip) & care == u32::from(network) & care
 }
@@ -217,6 +236,7 @@ impl AclEntry {
             (IpPayload::Udp(u), AclProto::Udp) => {
                 ext.src_port.is_none_or(|op| op.matches(u.src_port)) && ext.dst_port.is_none_or(|op| op.matches(u.dst_port))
             }
+            (IpPayload::Gre(_), AclProto::Gre) | (IpPayload::Esp(_), AclProto::Esp) => true,
             _ => false,
         }
     }
@@ -321,7 +341,9 @@ pub fn parse_entry(extended: bool, permit: bool, text: &str) -> Result<AclEntry,
         "icmp" => AclProto::Icmp,
         "tcp" => AclProto::Tcp,
         "udp" => AclProto::Udp,
-        _ => return Err(format!("% Invalid input detected at '{proto_word}' (use ip, icmp, tcp or udp)")),
+        "gre" => AclProto::Gre,
+        "esp" => AclProto::Esp,
+        _ => return Err(format!("% Invalid input detected at '{proto_word}' (use ip, icmp, tcp, udp, gre or esp)")),
     };
     at += 1;
     let (network, wildcard) = parse_address(&words, &mut at, true)?;
@@ -701,11 +723,24 @@ mod tests {
     #[test]
     fn bad_lines() {
         assert!(parse_entry(true, true, "").is_err());
-        assert!(parse_entry(true, true, "gre any any").is_err());
+        assert!(parse_entry(true, true, "igmp any any").is_err());
         assert!(parse_entry(true, true, "ip 10.0.0.0 any").is_err(), "wildcard is required");
         assert!(parse_entry(true, true, "icmp any any eq 80").is_err(), "no ports on icmp");
         assert!(parse_entry(true, true, "tcp any any eq nonsense").is_err());
         assert!(parse_entry(true, true, "tcp any any range 80 20").is_err());
+    }
+
+    #[test]
+    fn gre_and_esp_lines() {
+        let gre = parse_entry(true, true, "gre host 1.1.1.1 host 2.2.2.2").unwrap();
+        assert_eq!(gre.text(), "permit gre host 1.1.1.1 host 2.2.2.2");
+        let inner = ping([10, 0, 0, 1], [10, 0, 0, 2]);
+        let mut outer = ping([1, 1, 1, 1], [2, 2, 2, 2]);
+        outer.payload = IpPayload::Gre(Box::new(inner.clone()));
+        assert!(gre.matches_packet(&outer));
+        assert!(!gre.matches_packet(&inner), "only GRE packets");
+        let isakmp = parse_entry(true, true, "udp any any eq 500").unwrap();
+        assert_eq!(isakmp.text(), "permit udp any any eq isakmp");
     }
 
     #[test]

@@ -64,9 +64,9 @@ export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, P
         const [a, b] = shiftPair(pa, pb, offsets.get(link.id) ?? 0);
         const [from, to] = event.from_device === link.a.device ? [a, b] : [b, a];
         const t = Math.min(1, Math.max(0, (now - startedAt) / event.duration_ms));
-        // A dropped packet (access list, port security) does not travel: a
-        // red cross appears at the device that threw it away.
-        if (event.kind === 'DROP') {
+        // A dropped packet (access list, port security, firewall) does not
+        // travel: a red cross appears at the device that threw it away.
+        if (event.kind === 'DROP' || event.kind === 'FIREWALL') {
           const at = event.from_device === link.a.device ? a : b;
           return <DropMarker key={event.id} at={lerp(at, event.from_device === link.a.device ? b : a, 0.22)} fade={t} />;
         }

@@ -354,14 +354,14 @@ function InterfaceTable({ device }: { device: DeviceView }) {
         </thead>
         <tbody>
           {device.interfaces.map((i) => (
-            <tr key={i.index} className={i.parent !== null ? 'subif' : undefined}>
-              <td>{i.name}</td>
+            <tr key={i.index} className={i.parent !== null || i.tunnel !== null ? 'subif' : undefined}>
+              <td title={i.tunnel ?? undefined}>{i.name}</td>
               <td>
                 <PortStatus port={i} />
               </td>
               {hasVlan && <td className="mono">{vlanOf(i)}</td>}
               {hasIp && <td className="mono">{i.ip ? `${i.ip}/${i.prefix}` : '—'}</td>}
-              <td className="mono">{i.mac}</td>
+              <td className="mono">{i.tunnel ?? i.mac}</td>
             </tr>
           ))}
         </tbody>

@@ -22,6 +22,15 @@ pub fn prompt<D: IosDevice>(dev: &D) -> String {
         CliMode::RouterOspf | CliMode::RouterRip => format!("{h}(config-router)#"),
         CliMode::AclConfig(_, true) => format!("{h}(config-ext-nacl)#"),
         CliMode::AclConfig(_, false) => format!("{h}(config-std-nacl)#"),
+        CliMode::IsakmpPolicy(_) => format!("{h}(config-isakmp)#"),
+        CliMode::TransformSet(_) => format!("{h}(cfg-crypto-trans)#"),
+        CliMode::CryptoMap(_) => format!("{h}(config-crypto-map)#"),
+        CliMode::IpsecProfile(_) => format!("{h}(ipsec-profile)#"),
+        CliMode::ZoneConfig(_) => format!("{h}(config-sec-zone)#"),
+        CliMode::ClassMapConfig(_) => format!("{h}(config-cmap)#"),
+        CliMode::PolicyMapConfig(_) => format!("{h}(config-pmap)#"),
+        CliMode::PolicyClassConfig(..) => format!("{h}(config-pmap-c)#"),
+        CliMode::ZonePairConfig(_) => format!("{h}(config-sec-zone-pair)#"),
     }
 }
 
@@ -148,7 +157,17 @@ fn run<D: IosDevice>(dev: &mut D, parsed: Parsed, caret_base: usize, now: u64, a
             | CliMode::InterfaceRange
             | CliMode::RouterOspf
             | CliMode::RouterRip
-            | CliMode::AclConfig(..) => dev.shell_mut().mode = CliMode::GlobalConfig,
+            | CliMode::AclConfig(..)
+            | CliMode::IsakmpPolicy(_)
+            | CliMode::TransformSet(_)
+            | CliMode::CryptoMap(_)
+            | CliMode::IpsecProfile(_)
+            | CliMode::ZoneConfig(_)
+            | CliMode::ClassMapConfig(_)
+            | CliMode::PolicyMapConfig(_)
+            | CliMode::ZonePairConfig(_) => dev.shell_mut().mode = CliMode::GlobalConfig,
+            // A class inside a policy map goes back to the policy map.
+            CliMode::PolicyClassConfig(policy, _) => dev.shell_mut().mode = CliMode::PolicyMapConfig(policy),
         },
         Cmd::Logout => logout(dev, actions),
         Cmd::End => {

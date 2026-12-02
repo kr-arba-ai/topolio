@@ -101,8 +101,8 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
 - DB 저장: `TopologyStore` 트레이트를 구현하면 됩니다.
 - 새 장치: `device.rs`의 `DeviceKind`와 `Node`에 추가합니다. 장치는 "할 일 목록"(`Action`)만
   돌려주고 토폴로지가 실행합니다. IOS CLI가 필요하면 `cli::IosDevice`를 구현하면 됩니다.
-- PC 웹 브라우저(테스트용 웹 서버 접속): `pc.rs`의 `Job` 옆에 앱을 추가하고, 패킷에 TCP/HTTP를
-  더하면 됩니다. 창 쪽은 `ConsoleWindow.tsx`의 PC 탭 목록에 탭 하나를 추가합니다.
+- 새 서버 서비스: `services.rs`에 설정과 응답 함수를, `pc/apps.rs`의 `handle_udp`/`handle_tcp`에 연결을,
+  `ServicesPanel.tsx`에 화면을 추가합니다.
 
 ## 되는 것
 
@@ -111,7 +111,7 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
   모르는 목적지·브로드캐스트는 플러딩, 스패닝 트리로 루프 차단(가장 낮은 브리지 주소가 루트).
   CLI: `show mac address-table`, `clear mac address-table dynamic`, `show spanning-tree`, `hostname`,
   `interface`, `shutdown`, `description`, `show running-config`, `write memory` 등
-- PC (FastEthernet0): 창의 "IP 설정" 탭에서 IP·서브넷 마스크·기본 게이트웨이 설정(마스크는 클래스 기본값 자동 제안).
+- PC (FastEthernet0): 창의 "IP 설정" 탭에서 IP·서브넷 마스크·기본 게이트웨이·DNS 서버 설정(마스크는 클래스 기본값 자동 제안).
   "명령 프롬프트" 탭: `ping [-t] [-n 횟수] IP`, `tracert IP`, `ipconfig [/all]`, `ipconfig IP 마스크 [게이트웨이]`,
   `arp -a`, `arp -d`, `cls`, `help`. Ctrl+C로 실행 중인 ping/tracert를 멈춥니다(라우터 ping도 동일)
 - 케이블: 자동 / 스트레이트 / 크로스오버. 스위치↔라우터·PC는 스트레이트, 같은 종류끼리와 라우터↔PC는
@@ -155,11 +155,24 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
     - `wlab-l3-svi` L3 스위치 SVI 실습: L3 스위치 SVI 3개로 VLAN 간 라우팅, L2 스위치 트렁크, L3 스위치 DHCP
     - `wlab-l3-hsrp` L3 스위치 HSRP 실습: L3 스위치 2대 HSRP(VLAN별 Active 나눔), 장애 전환과 preempt
     - `wlab-l3-lacp` L3 스위치 LACP 실습: L3 스위치 2대 Port-channel(LACP) 트렁크 + VLAN 99 SVI 정적 경로
+    - `wlab-srv-dns`, `wlab-srv-dhcp`, `wlab-srv-web`, `wlab-srv-ntp`, `wlab-srv-all` 서버 실습 1~5: PC - SW1 - R1,
+      스위치에 DNS(.10)·DHCP(.11)·WEB(.20)·NTP(.40) 서버. `ONLY=wlab-srv`를 붙이면 서버 실습만 설치합니다
+- 서버 SV-100 (FastEthernet0, `crates/sim/src/services.rs`, `pc/apps.rs`): 토폴로지 안에서만 동작하는 가상 서버입니다.
+  호스트 PC의 포트를 열지 않고, 요청도 응답도 시뮬레이션 패킷입니다. 창의 "서비스" 탭에서 서비스별 On/Off와 데이터를 입력합니다
+  - DNS(UDP 53): A 레코드(이름 → 주소). 없는 이름은 NXDOMAIN
+  - DHCP(UDP 67): 풀(이름, 게이트웨이, DNS, 시작 IP, 마스크, 최대 사용자 수). 서버 자신의 서브넷 풀만 사용(릴레이 없음), 할당 목록 표시
+  - HTTP(TCP 80): 파일(index.html 등)을 만들고 고침. 3-way 핸드셰이크 → GET → 200/404(FIN) → ACK. 꺼져 있으면 RST(연결 거부)
+  - NTP(UDP 123): 서버 시각 = 이 컴퓨터 시각 + 차이값. 서비스 탭에서 날짜·시각을 바꾸거나 컴퓨터 시각으로 되돌림
+- PC·서버 공통: IP 설정에 DNS 서버(DHCP로도 받음), `nslookup 이름 [서버]`, `ping 이름`, `tracert 이름`, `ipconfig /all`의 DNS Servers.
+  "웹 브라우저" 탭: 주소창(`http://이름` 또는 `http://IP[:포트]/파일`), 뒤로·새로고침, 페이지 안 링크도 시뮬레이션으로 이동.
+  페이지는 스크립트 없는 샌드박스 프레임에 보여 주고 외부 요청(이미지·CSS·폰트)을 모두 막아 실제 인터넷에 접속하지 않습니다
+- 라우터 시계·NTP: `clock timezone KST 9`, `ntp server IP`, `show clock`(동기화 전엔 `*`와 1993-03-01부터), `show ntp status`,
+  `show ntp associations`. 동기화 전 4초, 후 16초마다 요청하고, 3번 연속 응답이 없으면 unsynchronized
 - 되돌리기/다시 실행: Ctrl+Z / Ctrl+Y(또는 Ctrl+Shift+Z), 상단 버튼. 장치 추가·이동·삭제, 케이블 연결·삭제가 대상이고
   (CLI 설정은 제외), 되돌리면 링크 상태와 스패닝 트리도 다시 계산됩니다. 서버에 있어서 같은 토폴로지를 연 사람이 함께 씁니다
 - 캔버스: 빈 곳을 끌거나 휠 버튼으로 끌면 화면 이동, 마우스 휠로 확대/축소(25~300%), 오른쪽 아래에서 100%/화면 맞춤
 - 라우터의 첫 ping은 ARP 때문에 `.!!!!`, 이후 `!!!!!`. PC는 ARP 동안 패킷을 잡아 두므로 첫 ping도 성공합니다
-- 패킷 이벤트 목록(브라우저에 누적, 최대 5000개), 종류별 필터(ARP·ICMP·DHCP·STP·LACP·HSRP 버튼은 항상 보임), 애니메이션 on/off, 클릭하면 계층별 상세
+- 패킷 이벤트 목록(브라우저에 누적, 최대 5000개), 종류별 필터(ARP·ICMP·DHCP·STP·LACP·HSRP·DNS·TCP·HTTP·NTP 버튼은 항상 보임), 애니메이션 on/off, 클릭하면 계층별 상세
 - 저장: 저장 버튼 / Ctrl+S, 변경 후 5초 뒤 자동 저장. 서버를 재시작해도 장치·케이블·CLI 설정이 그대로 복원됩니다
   (ARP 테이블, 콘솔 기록, CLI 모드처럼 실제 장비 재부팅 시 사라지는 것은 저장하지 않습니다)
 - 보기 설정(상단 톱니바퀴): 노드 크기, 격자에 맞추기(캔버스 도구 버튼 / 단축키 G), 격자 간격, 포트 이름, 패킷 애니메이션.

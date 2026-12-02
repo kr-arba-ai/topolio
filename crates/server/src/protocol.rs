@@ -2,6 +2,8 @@
 //! The TypeScript mirror lives in `web/src/api/protocol.ts`.
 
 use crate::domain::User;
+use netsim_sim::pc::BrowserPage;
+use netsim_sim::services::Services;
 use netsim_sim::{CableChoice, DeviceId, DeviceKind, Endpoint, LinkId, NoteId, PacketEvent, TopologyView};
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +40,18 @@ pub enum ClientMsg {
     /// Ctrl+C: stop a running ping or tracert.
     ConsoleBreak { device: DeviceId },
     /// A PC's IP configuration form. Empty strings clear a field.
-    SetPcIp { device: DeviceId, ip: String, mask: String, gateway: String },
+    SetPcIp {
+        device: DeviceId,
+        ip: String,
+        mask: String,
+        gateway: String,
+        #[serde(default)]
+        dns: String,
+    },
+    /// A server's Services tab (DNS, DHCP, HTTP, NTP), the whole configuration.
+    SetServices { device: DeviceId, services: Services },
+    /// Open a URL in a PC's (or server's) web browser.
+    Browse { device: DeviceId, url: String },
     /// Switch a PC to DHCP and ask for an address.
     UsePcDhcp { device: DeviceId },
     /// A text note on the canvas: add, edit its text, move/resize, delete.
@@ -83,6 +96,8 @@ pub enum ServerMsg {
     ConsoleSnapshot { device: DeviceId, text: String, prompt: String, busy: bool, history: Vec<String> },
     Completion { device: DeviceId, line: String },
     Packet(PacketEvent),
+    /// A web browser finished loading a page (or failed).
+    Browser { device: DeviceId, page: BrowserPage },
     Saved,
     Error { message: String },
 }

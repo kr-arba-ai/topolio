@@ -1,21 +1,31 @@
 //! A PC: one network port, an IP configuration and a command prompt with
-//! `ping`, `tracert`, `ipconfig` and `arp`.
+//! `ping`, `tracert`, `ipconfig`, `arp` and `nslookup`, plus a web browser.
+//!
+//! A server is the same host with [`Services`] (DNS, DHCP, HTTP, AAA) turned
+//! on; see `pc/apps.rs` for the applications and `services.rs` for what
+//! each service answers.
 //!
 //! The address is either static or obtained by DHCP (Discover, Offer,
 //! Request, Ack). Unlike a router, a PC holds packets while it resolves the
 //! next hop's MAC address (as real hosts do), so its first ping does not
-//! time out. Applications such as a web browser will plug in next to `Job`.
+//! time out.
+
+mod apps;
+
+pub use apps::{BrowserJob, BrowserPage, LookupJob};
 
 use crate::addr::{self, MacAddr};
 use crate::device::{remember, Action, ConsoleOutcome, Timer};
 use crate::interface::{make_ports, IfaceAddr, Interface};
 use crate::packet::*;
+use crate::services::Services;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write;
 use std::net::Ipv4Addr;
 
 pub const PC_MODEL: &str = "PC-1";
+pub const SERVER_MODEL: &str = "SV-100";
 pub const PING_COUNT: u32 = 4;
 /// Wait for each reply, in simulated milliseconds. Long because the
 /// simulation slows packets down so they can be watched.
@@ -71,6 +81,8 @@ pub struct TraceJob {
 pub enum Job {
     Ping(PingJob),
     Trace(TraceJob),
+    /// `nslookup NAME`, or `ping NAME` / `tracert NAME` resolving the name first.
+    Lookup(LookupJob),
 }
 
 /// Where the DHCP client is.
@@ -106,6 +118,12 @@ pub struct PcRuntime {
     next_id: u16,
     /// Bumped whenever the running job moves on, so stale timers are ignored.
     generation: u64,
+    /// The web browser's page load in progress.
+    pub browser: Option<BrowserJob>,
+    browser_generation: u64,
+    /// Source ports and DNS ids handed out so far.
+    next_port: u16,
+    next_dns_id: u16,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -117,8 +135,14 @@ pub struct Pc {
     /// Get the address from a DHCP server instead of the static settings.
     #[serde(default)]
     pub dhcp: bool,
+    /// DNS server used by `nslookup`, `ping NAME` and the web browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_server: Option<Ipv4Addr>,
     #[serde(default)]
     pub history: VecDeque<String>,
+    /// Present on servers: the services they offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services: Option<Box<Services>>,
     #[serde(skip)]
     pub rt: PcRuntime,
 }
@@ -156,7 +180,26 @@ impl IpConfigError {
 impl Pc {
     pub fn new(mut next_mac: impl FnMut() -> MacAddr) -> Self {
         let interfaces = make_ports("FastEthernet", 0..1, true, &mut next_mac);
-        Pc { interfaces, gateway: None, dhcp: false, history: VecDeque::new(), rt: PcRuntime::default() }
+        Pc {
+            interfaces,
+            gateway: None,
+            dhcp: false,
+            dns_server: None,
+            history: VecDeque::new(),
+            services: None,
+            rt: PcRuntime::default(),
+        }
+    }
+
+    /// A server: a host with services (web on by default).
+    pub fn new_server(next_mac: impl FnMut() -> MacAddr) -> Self {
+        let mut server = Pc::new(next_mac);
+        server.services = Some(Box::new(Services::new_server()));
+        server
+    }
+
+    pub fn is_server(&self) -> bool {
+        self.services.is_some()
     }
 
     pub fn addr(&self) -> Option<IfaceAddr> {
@@ -223,9 +266,10 @@ impl Pc {
             let args = &words[1..];
             match first.to_ascii_lowercase().as_str() {
                 "ping" => self.ping_command(args, now, &mut actions),
-                "tracert" => self.tracert_command(args, &mut actions),
+                "tracert" => self.tracert_command(args, now, &mut actions),
                 "ipconfig" => self.ipconfig_command(args, &mut actions),
                 "arp" => self.arp_command(args, &mut actions),
+                "nslookup" => self.nslookup_command(args, &mut actions),
                 "cls" => actions.push(Action::ClearConsole),
                 "help" | "?" => actions.push(Action::Console(HELP.into())),
                 _ => actions.push(Action::Console("Invalid Command.\n\n".into())),
@@ -249,17 +293,25 @@ impl Pc {
                         None => return say(actions, "Bad value for option -n.\n\n"),
                     }
                 }
-                word => match word.parse::<Ipv4Addr>() {
-                    Ok(ip) if target.is_none() => target = Some(ip),
-                    _ => return say(actions, &format!("Ping request could not find host {}. Please check the name and try again.\n\n", args[i])),
-                },
+                _ if target.is_none() => target = Some(args[i]),
+                _ => return say(actions, "Usage: ping [-t] [-n count] target\n\n"),
             }
             i += 1;
         }
         let Some(target) = target else {
-            return say(actions, "Usage: ping [-t] [-n count] target_ip\n\n");
+            return say(actions, "Usage: ping [-t] [-n count] target\n\n");
         };
-        say(actions, &format!("\nPinging {target} with 32 bytes of data:\n\n"));
+        match target.parse::<Ipv4Addr>() {
+            Ok(ip) => {
+                say(actions, &format!("\nPinging {ip} with 32 bytes of data:\n\n"));
+                self.begin_ping(ip, count, now, actions);
+            }
+            Err(_) => self.start_lookup(target, apps::AfterLookup::Ping { count }, now, actions),
+        }
+    }
+
+    /// Starts sending echoes (after the "Pinging ..." header was printed).
+    fn begin_ping(&mut self, target: Ipv4Addr, count: Option<u32>, now: u64, actions: &mut Vec<Action>) {
         self.rt.next_id = self.rt.next_id.wrapping_add(1);
         self.rt.job = Some(Job::Ping(PingJob {
             target,
@@ -273,15 +325,20 @@ impl Pc {
         self.step(self.rt.generation, now, actions);
     }
 
-    fn tracert_command(&mut self, args: &[&str], actions: &mut Vec<Action>) {
+    fn tracert_command(&mut self, args: &[&str], now: u64, actions: &mut Vec<Action>) {
         let target = match args {
-            [ip] => match ip.parse::<Ipv4Addr>() {
+            [target] => match target.parse::<Ipv4Addr>() {
                 Ok(ip) => ip,
-                Err(_) => return say(actions, &format!("Unable to resolve target system name {ip}.\n\n")),
+                Err(_) => return self.start_lookup(target, apps::AfterLookup::Trace, now, actions),
             },
-            _ => return say(actions, "Usage: tracert target_ip\n\n"),
+            _ => return say(actions, "Usage: tracert target\n\n"),
         };
         say(actions, &format!("\nTracing route to {target} over a maximum of {TRACERT_MAX_HOPS} hops: \n\n"));
+        self.begin_trace(target, actions);
+    }
+
+    /// Starts sending probes (after the "Tracing route ..." header).
+    fn begin_trace(&mut self, target: Ipv4Addr, actions: &mut Vec<Action>) {
         self.rt.next_id = self.rt.next_id.wrapping_add(1);
         self.rt.job = Some(Job::Trace(TraceJob {
             target,
@@ -352,6 +409,10 @@ impl Pc {
         let _ = writeln!(out, "   IPv4 Address....................: {ip}");
         let _ = writeln!(out, "   Subnet Mask.....................: {mask}");
         let _ = writeln!(out, "   Default Gateway.................: {gateway}");
+        if all {
+            let dns = self.dns_server.map(|d| d.to_string()).unwrap_or_else(|| "0.0.0.0".into());
+            let _ = writeln!(out, "   DNS Servers.....................: {dns}");
+        }
         out.push('\n');
         out
     }
@@ -384,7 +445,7 @@ impl Pc {
                 actions.push(Action::Console(ping_statistics(&job, job.sent)));
                 actions.push(Action::Console("Control-C\n^C\n".into()));
             }
-            Some(Job::Trace(_)) => actions.push(Action::Console("^C\n".into())),
+            Some(Job::Trace(_) | Job::Lookup(_)) => actions.push(Action::Console("^C\n".into())),
             None => actions.push(Action::Console("^C\n".into())),
         }
         self.rt.generation += 1;
@@ -401,6 +462,7 @@ impl Pc {
             Timer::DhcpRetry { generation } if generation == self.rt.dhcp_generation => {
                 self.dhcp_retry(&mut actions)
             }
+            Timer::BrowserStep { generation } => self.browser_step(generation, &mut actions),
             _ => {}
         }
         actions
@@ -417,6 +479,7 @@ impl Pc {
         match self.rt.job.take() {
             Some(Job::Ping(job)) => self.ping_step(job, generation, now, actions),
             Some(Job::Trace(job)) => self.trace_step(job, generation, now, actions),
+            Some(Job::Lookup(job)) => self.lookup_step(job, generation, actions),
             None => {}
         }
     }
@@ -542,7 +605,7 @@ impl Pc {
                 }
                 0
             }
-            None => return,
+            Some(Job::Lookup(_)) | None => return,
         };
         actions.push(Action::Schedule { delay_ms, timer: Timer::PcStep { generation } });
     }
@@ -564,6 +627,14 @@ impl Pc {
         }) = &frame.payload
         {
             self.dhcp_reply(msg, &mut actions);
+            return actions;
+        }
+        if let FramePayload::Ipv4(Ipv4Packet {
+            payload: IpPayload::Udp(UdpDatagram { dst_port: DHCP_SERVER_PORT, data: UdpData::Dhcp(msg), .. }),
+            ..
+        }) = &frame.payload
+        {
+            self.serve_dhcp(msg, &mut actions);
             return actions;
         }
         let Some(own) = ifc.addr else { return actions };
@@ -613,7 +684,11 @@ impl Pc {
     }
 
     fn handle_ipv4(&mut self, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
-        let IpPayload::Icmp(msg) = pkt.payload else { return };
+        let msg = match pkt.payload {
+            IpPayload::Icmp(msg) => msg,
+            IpPayload::Udp(udp) => return self.handle_udp(pkt.src, udp, now, actions),
+            IpPayload::Tcp(seg) => return self.handle_tcp(pkt.src, pkt.dst, seg, actions),
+        };
         match msg.kind {
             IcmpType::EchoRequest => {
                 let reply = Ipv4Packet {
@@ -630,7 +705,7 @@ impl Pc {
 
     /// Sends a packet to its destination (same network) or the default
     /// gateway. Returns false when there is no way to send it.
-    fn send_ip(&mut self, pkt: Ipv4Packet, actions: &mut Vec<Action>) -> bool {
+    pub(crate) fn send_ip(&mut self, pkt: Ipv4Packet, actions: &mut Vec<Action>) -> bool {
         let Some(own) = self.addr() else { return false };
         let next_hop = if own.contains(pkt.dst) {
             pkt.dst
@@ -689,6 +764,7 @@ impl Pc {
     fn release_address(&mut self) {
         self.interfaces[0].addr = None;
         self.gateway = None;
+        self.dns_server = None;
         self.forget_neighbors();
     }
 
@@ -795,6 +871,7 @@ impl Pc {
                 let mask = msg.mask.unwrap_or(Ipv4Addr::new(255, 255, 255, 0));
                 self.interfaces[0].addr = Some(IfaceAddr { ip: msg.your_ip, mask });
                 self.gateway = msg.router;
+                self.dns_server = msg.dns;
                 self.forget_neighbors();
                 self.rt.dhcp = DhcpState::Bound;
                 self.rt.dhcp_generation += 1; // cancel the retry
@@ -856,10 +933,12 @@ const HELP: &str = "\nAvailable Commands:\n\
   cls        Clear the screen\n\
   help       Display the list of available commands\n\
   ipconfig   Display or set the IP configuration (/all, /renew, /release)\n\
-  ping       Send echo messages\n\
+  nslookup   Look up a name on the DNS server (nslookup NAME [SERVER])\n\
+  ping       Send echo messages (to an address or a name)\n\
   tracert    Trace route to destination\n\n\
 Press Ctrl+C to stop a running ping or tracert.\n\n";
 
-pub fn boot_banner() -> String {
-    "NetSim PC Command Line 1.0\nType help to list the available commands.\n\n".to_string()
+pub fn boot_banner(server: bool) -> String {
+    let what = if server { "Server" } else { "PC" };
+    format!("NetSim {what} Command Line 1.0\nType help to list the available commands.\n\n")
 }

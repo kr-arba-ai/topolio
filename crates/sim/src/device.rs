@@ -26,6 +26,8 @@ pub enum DeviceKind {
     /// Layer 3 (multilayer) switch.
     L3Switch,
     Pc,
+    /// A host with services (DNS, DHCP, HTTP, NTP).
+    Server,
 }
 
 /// What a device asks the topology to do.
@@ -40,6 +42,8 @@ pub enum Action {
     ConfigChanged,
     /// Prompt or busy state of the console changed.
     ConsoleStateChanged,
+    /// The web browser finished loading a page (or gave up).
+    Browser(crate::pc::BrowserPage),
 }
 
 /// A wake-up a device asked for. `generation` lets stale timeouts be ignored.
@@ -59,6 +63,10 @@ pub enum Timer {
     LacpTick,
     /// Router / layer 3 switch: HSRP hello time.
     HsrpTick,
+    /// PC: the web browser's current step timed out.
+    BrowserStep { generation: u64 },
+    /// Router: ask the NTP servers for the time.
+    NtpPoll { generation: u64 },
 }
 
 /// Result of one line of console input.
@@ -95,6 +103,7 @@ impl Node {
             Node::Router(_) => DeviceKind::Router,
             Node::Switch(s) if s.is_layer3() => DeviceKind::L3Switch,
             Node::Switch(_) => DeviceKind::Switch,
+            Node::Pc(p) if p.is_server() => DeviceKind::Server,
             Node::Pc(_) => DeviceKind::Pc,
         }
     }
@@ -149,7 +158,10 @@ impl Node {
                 }
                 timers
             }
-            Node::Router(_) => vec![Action::Schedule { delay_ms: 1000, timer: Timer::HsrpTick }],
+            Node::Router(_) => vec![
+                Action::Schedule { delay_ms: 1000, timer: Timer::HsrpTick },
+                Action::Schedule { delay_ms: crate::ntp::FIRST_POLL_MS, timer: Timer::NtpPoll { generation: 0 } },
+            ],
             Node::Pc(_) => Vec::new(),
         }
     }
@@ -273,7 +285,7 @@ impl Node {
         match self {
             Node::Router(_) => crate::router::boot_banner(),
             Node::Switch(s) => crate::switch::boot_banner(s.is_layer3()),
-            Node::Pc(_) => crate::pc::boot_banner(),
+            Node::Pc(p) => crate::pc::boot_banner(p.is_server()),
         }
     }
 }

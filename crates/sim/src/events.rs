@@ -17,6 +17,14 @@ pub enum PacketKind {
     Lacp,
     /// Hot Standby Router Protocol hellos.
     Hsrp,
+    /// Name lookups (UDP 53).
+    Dns,
+    /// TCP segments without data (handshake, acknowledgements, resets).
+    Tcp,
+    /// Web requests and pages (TCP 80).
+    Http,
+    /// Time synchronization (UDP 123).
+    Ntp,
 }
 
 /// One protocol layer of a packet, shown in the client's detail pane.
@@ -63,4 +71,6 @@ pub enum SimEvent {
     /// The console prompt changed or the console became (un)busy.
     ConsoleState { device: DeviceId, prompt: String, busy: bool },
     Packet(PacketEvent),
+    /// A PC's web browser finished loading (or failed to load) a page.
+    Browser { device: DeviceId, page: crate::pc::BrowserPage },
 }

@@ -130,6 +130,26 @@ impl IosDevice for Router {
                 actions.push(Action::ConfigChanged);
             }
             Cmd::ShowIpDhcpBinding => say(actions, self.show_ip_dhcp_binding()),
+            Cmd::ShowClock => say(actions, self.show_clock(now)),
+            Cmd::ShowNtpStatus => say(actions, self.show_ntp_status(now)),
+            Cmd::ShowNtpAssociations => say(actions, self.show_ntp_associations(now)),
+            Cmd::NtpServer | Cmd::NoNtpServer => {
+                let ip = ip_arg(args, 0);
+                self.ntp.servers.retain(|s| *s != ip);
+                if cmd == Cmd::NtpServer {
+                    self.ntp.servers.push(ip);
+                }
+                self.ntp_servers_changed(actions);
+                actions.push(Action::ConfigChanged);
+            }
+            Cmd::ClockTimezone => {
+                self.ntp.timezone = Some((word_arg(args, 0), num_arg(args, 1) as u8));
+                actions.push(Action::ConfigChanged);
+            }
+            Cmd::NoClockTimezone => {
+                self.ntp.timezone = None;
+                actions.push(Action::ConfigChanged);
+            }
             Cmd::ShowStandby => say(actions, self.show_standby()),
             Cmd::ShowStandbyBrief => say(actions, self.show_standby_brief()),
             Cmd::StandbyIp | Cmd::StandbyPriority | Cmd::StandbyPreempt | Cmd::NoStandbyPreempt | Cmd::NoStandby => {
@@ -158,6 +178,9 @@ impl IosDevice for Router {
     }
 
     fn config_global_lines(&self, out: &mut String) {
+        if let Some((name, hours)) = &self.ntp.timezone {
+            let _ = writeln!(out, "clock timezone {name} {hours} 0\n!");
+        }
         for (low, high) in &self.dhcp.excluded {
             if low == high {
                 let _ = writeln!(out, "ip dhcp excluded-address {low}");
@@ -188,6 +211,9 @@ impl IosDevice for Router {
                 RouteTarget::Interface(i) => self.interfaces[i].name.clone(),
             };
             let _ = writeln!(out, "ip route {} {} {target}", r.network, r.mask);
+        }
+        for server in &self.ntp.servers {
+            let _ = writeln!(out, "!\nntp server {server}");
         }
     }
 

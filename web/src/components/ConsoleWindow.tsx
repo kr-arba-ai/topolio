@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DeviceView, InterfaceView } from '../api/protocol';
-import { classfulMask, DEVICE_INFO } from '../lib/devices';
+import { classfulMask, DEVICE_INFO, isHost } from '../lib/devices';
 import { type ConsoleWindow as WindowState, rememberCommand, useEditor } from '../store/editor';
 import { Icon } from './Icon';
+import { ServicesPanel } from './ServicesPanel';
+import { WebBrowser } from './WebBrowser';
 
 /** All open device windows. */
 export function ConsoleWindows() {
@@ -34,6 +36,14 @@ const TABS: Record<DeviceView['kind'], { tab: WindowState['tab']; label: string 
   pc: [
     { tab: 'ipconfig', label: 'IP 설정' },
     { tab: 'cli', label: '명령 프롬프트' },
+    { tab: 'browser', label: '웹 브라우저' },
+    { tab: 'interfaces', label: '인터페이스' },
+  ],
+  server: [
+    { tab: 'services', label: '서비스' },
+    { tab: 'ipconfig', label: 'IP 설정' },
+    { tab: 'cli', label: '명령 프롬프트' },
+    { tab: 'browser', label: '웹 브라우저' },
     { tab: 'interfaces', label: '인터페이스' },
   ],
 };
@@ -59,7 +69,7 @@ function DeviceWindow({ win, device }: { win: WindowState; device: DeviceView })
   const tab = tabs.some((t) => t.tab === win.tab) ? win.tab : tabs[0].tab;
 
   return (
-    <div className="window" style={{ left: win.x, top: win.y, zIndex: win.z }} onMouseDown={() => focusConsole(win.device)}>
+    <div className={`window ${tab === 'services' || tab === 'browser' ? 'wide' : ''}`} style={{ left: win.x, top: win.y, zIndex: win.z }} onMouseDown={() => focusConsole(win.device)}>
       <div className="window-title" onMouseDown={startDrag}>
         <Icon name={DEVICE_INFO[device.kind].icon} size={18} />
         <span>{device.name}</span>
@@ -82,7 +92,9 @@ function DeviceWindow({ win, device }: { win: WindowState; device: DeviceView })
           </button>
         ))}
       </div>
-      {tab === 'cli' && <Terminal device={device.id} ios={device.kind !== 'pc'} />}
+      {tab === 'cli' && <Terminal device={device.id} ios={!isHost(device.kind)} />}
+      {tab === 'services' && device.services && <ServicesPanel device={device} />}
+      {tab === 'browser' && <WebBrowser device={device} />}
       {tab === 'ipconfig' && <IpConfigForm device={device} />}
       {tab === 'interfaces' && <InterfaceTable device={device} />}
     </div>
@@ -203,10 +215,10 @@ function Terminal({ device, ios }: { device: number; ios: boolean }) {
 function IpConfigForm({ device }: { device: DeviceView }) {
   const edit = useEditor((s) => s.edit);
   const port = device.interfaces[0];
-  const saved = { ip: port?.ip ?? '', mask: port?.mask ?? '', gateway: device.gateway ?? '' };
+  const saved = { ip: port?.ip ?? '', mask: port?.mask ?? '', gateway: device.gateway ?? '', dns: device.dns_server ?? '' };
   const [form, setForm] = useState(saved);
   const [useDhcp, setUseDhcp] = useState(device.dhcp);
-  const savedKey = `${saved.ip}|${saved.mask}|${saved.gateway}|${device.dhcp}`;
+  const savedKey = `${saved.ip}|${saved.mask}|${saved.gateway}|${saved.dns}|${device.dhcp}`;
 
   // Show the new values when they change elsewhere (e.g. `ipconfig` in the prompt).
   useEffect(() => {
@@ -214,7 +226,9 @@ function IpConfigForm({ device }: { device: DeviceView }) {
     setUseDhcp(device.dhcp);
   }, [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const dirty = !useDhcp && (device.dhcp || form.ip !== saved.ip || form.mask !== saved.mask || form.gateway !== saved.gateway);
+  const dirty =
+    !useDhcp &&
+    (device.dhcp || form.ip !== saved.ip || form.mask !== saved.mask || form.gateway !== saved.gateway || form.dns !== saved.dns);
 
   const apply = (e: React.FormEvent) => {
     e.preventDefault();
@@ -264,6 +278,7 @@ function IpConfigForm({ device }: { device: DeviceView }) {
       })}
       {field('mask', '서브넷 마스크', '예: 255.255.255.0')}
       {field('gateway', '기본 게이트웨이', '비워 두면 같은 네트워크 안에서만 통신해요')}
+      {field('dns', 'DNS 서버', '이름(www.…)을 찾을 때 물어볼 서버, 예: 192.168.1.10')}
       {useDhcp ? (
         <div className="form-actions">
           <DhcpStatus status={device.dhcp ? device.dhcp_status : 'requesting'} />
@@ -319,7 +334,7 @@ function InterfaceTable({ device }: { device: DeviceView }) {
   return (
     <div className="iface-table">
       <p className="muted">
-        {device.kind === 'pc' ? (
+        {isHost(device.kind) ? (
           <>IP 설정 탭이나 명령 프롬프트의 ipconfig로 주소를 바꿀 수 있어요.</>
         ) : (
           <>

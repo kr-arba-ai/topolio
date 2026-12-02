@@ -36,6 +36,10 @@ pub struct DeviceView {
     pub dhcp_status: Option<String>,
     /// Layer 3 switches: SVIs (`interface vlan N`).
     pub svis: Vec<SviView>,
+    /// PCs and servers: DNS server for names.
+    pub dns_server: Option<String>,
+    /// Servers: the Services tab (DNS, DHCP, HTTP, AAA).
+    pub services: Option<crate::services::Services>,
 }
 
 #[derive(Serialize)]
@@ -112,6 +116,14 @@ impl Topology {
                     _ => None,
                 },
                 dhcp: matches!(&d.node, Node::Pc(pc) if pc.dhcp),
+                dns_server: match &d.node {
+                    Node::Pc(pc) => pc.dns_server.map(|g| g.to_string()),
+                    _ => None,
+                },
+                services: match &d.node {
+                    Node::Pc(pc) => pc.services.as_deref().cloned(),
+                    _ => None,
+                },
                 svis: match &d.node {
                     Node::Switch(s) => s.l3.as_ref().map(|e| svi_views(e)).unwrap_or_default(),
                     _ => Vec::new(),

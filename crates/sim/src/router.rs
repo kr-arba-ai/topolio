@@ -11,6 +11,7 @@ use crate::addr::{self, MacAddr};
 use crate::cli::IosShell;
 use crate::device::{Action, Timer};
 use crate::dhcp::DhcpServer;
+use crate::ntp::NtpConfig;
 use crate::interface::{make_ports, Interface};
 use crate::packet::*;
 use serde::{Deserialize, Serialize};
@@ -95,6 +96,8 @@ pub struct RouterRuntime {
     pub next_ping_id: u16,
     /// HSRP state per (interface name, group).
     pub hsrp: BTreeMap<(String, u8), crate::hsrp::HsrpRuntime>,
+    /// Software clock and NTP client state (see `ntp.rs`).
+    pub clock: crate::ntp::ClockRuntime,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -114,6 +117,9 @@ pub struct Router {
     /// layer 3 switch needs `ip routing`.
     #[serde(default = "yes")]
     pub ip_routing: bool,
+    /// `ntp server ...` and `clock timezone ...`.
+    #[serde(default, skip_serializing_if = "NtpConfig::is_default")]
+    pub ntp: NtpConfig,
     #[serde(skip)]
     pub rt: RouterRuntime,
 }
@@ -137,6 +143,7 @@ impl Router {
             dhcp: DhcpServer::default(),
             hsrp: Vec::new(),
             ip_routing: true,
+            ntp: NtpConfig::default(),
             rt: RouterRuntime::default(),
         }
     }
@@ -152,8 +159,15 @@ impl Router {
             dhcp: DhcpServer::default(),
             hsrp: Vec::new(),
             ip_routing: false,
+            ntp: NtpConfig::default(),
             rt: RouterRuntime::default(),
         }
+    }
+
+    /// Routes and sends a packet this router originates (NTP requests).
+    /// False when it was dropped while ARP resolves the next hop.
+    pub(crate) fn send_ip_public(&mut self, pkt: Ipv4Packet, actions: &mut Vec<Action>) -> bool {
+        matches!(self.send_ip(pkt, actions), SendOutcome::Sent)
     }
 
     pub fn owns_ip(&self, ip: Ipv4Addr) -> bool {
@@ -417,7 +431,10 @@ impl Router {
             IpPayload::Udp(UdpDatagram { dst_port: DHCP_SERVER_PORT, data: UdpData::Dhcp(msg), .. }) => {
                 self.serve_dhcp(iface, &msg, actions)
             }
-            IpPayload::Udp(_) => {}
+            IpPayload::Udp(UdpDatagram { dst_port: NTP_PORT, data: UdpData::Ntp(msg), .. }) => {
+                self.ntp_response(pkt.src, &msg, now)
+            }
+            IpPayload::Udp(_) | IpPayload::Tcp(_) => {}
             IpPayload::Icmp(msg) => match msg.kind {
                 IcmpType::EchoRequest => {
                     let reply = Ipv4Packet {
@@ -535,6 +552,7 @@ impl Router {
         match timer {
             Timer::PingStep { generation } => self.ping_step(generation, now, &mut actions),
             Timer::HsrpTick => self.hsrp_tick(now, &mut actions),
+            Timer::NtpPoll { generation } => self.ntp_poll(generation, now, &mut actions),
             _ => {}
         }
         actions

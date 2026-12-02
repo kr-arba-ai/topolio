@@ -212,14 +212,29 @@ impl Session {
                 changed = false;
                 topo.console_interrupt(device);
             }
-            ClientMsg::SetPcIp { device, ip, mask, gateway } => {
-                let result = parse_optional_ip(&ip, "IP 주소")
-                    .and_then(|ip| Ok((ip, parse_optional_ip(&mask, "서브넷 마스크")?)))
-                    .and_then(|(ip, mask)| Ok((ip, mask, parse_optional_ip(&gateway, "기본 게이트웨이")?)))
-                    .and_then(|(ip, mask, gateway)| topo.set_pc_ip(device, ip, mask, gateway));
+            ClientMsg::SetPcIp { device, ip, mask, gateway, dns } => {
+                let result = (|| {
+                    let ip = parse_optional_ip(&ip, "IP 주소")?;
+                    let mask = parse_optional_ip(&mask, "서브넷 마스크")?;
+                    let gateway = parse_optional_ip(&gateway, "기본 게이트웨이")?;
+                    let dns = parse_optional_ip(&dns, "DNS 서버")?;
+                    topo.set_host_ip(device, ip, mask, gateway, dns)
+                })();
                 if let Err(message) = result {
                     replies.push(ServerMsg::Error { message });
                     changed = false;
+                }
+            }
+            ClientMsg::SetServices { device, services } => {
+                if let Err(message) = topo.set_services(device, services) {
+                    replies.push(ServerMsg::Error { message });
+                    changed = false;
+                }
+            }
+            ClientMsg::Browse { device, url } => {
+                changed = false;
+                if let Err(message) = topo.browse(device, &url) {
+                    replies.push(ServerMsg::Error { message });
                 }
             }
             ClientMsg::UsePcDhcp { device } => {
@@ -284,6 +299,7 @@ impl Session {
                 SimEvent::ConsoleState { device, prompt, busy } => ServerMsg::ConsoleState { device, prompt, busy },
                 SimEvent::Packet(_) if self.capturing.load(Ordering::SeqCst) == 0 => continue,
                 SimEvent::Packet(p) => ServerMsg::Packet(p),
+                SimEvent::Browser { device, page } => ServerMsg::Browser { device, page },
             };
             self.broadcast(&msg);
         }

@@ -15,6 +15,11 @@ pub const ALL_ROUTERS_IP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 2);
 pub const DEFAULT_TTL: u8 = 255;
 pub const DHCP_SERVER_PORT: u16 = 67;
 pub const DHCP_CLIENT_PORT: u16 = 68;
+pub const DNS_PORT: u16 = 53;
+pub const HTTP_PORT: u16 = 80;
+pub const NTP_PORT: u16 = 123;
+/// First port a host picks for its own side of a conversation.
+pub const EPHEMERAL_PORT_BASE: u16 = 1025;
 
 #[derive(Clone, Debug)]
 pub struct Frame {
@@ -166,6 +171,100 @@ pub struct Ipv4Packet {
 pub enum IpPayload {
     Icmp(IcmpMessage),
     Udp(UdpDatagram),
+    Tcp(TcpSegment),
+}
+
+/// A TCP segment. Sequence numbers are relative (start at 0), as packet
+/// analyzers show them. Only HTTP rides on TCP in the simulation.
+#[derive(Clone, Debug)]
+pub struct TcpSegment {
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub seq: u32,
+    pub ack: u32,
+    pub flags: TcpFlags,
+    pub http: Option<HttpMessage>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TcpFlags {
+    pub syn: bool,
+    pub ack: bool,
+    pub psh: bool,
+    pub fin: bool,
+    pub rst: bool,
+}
+
+impl TcpFlags {
+    pub const SYN: TcpFlags = TcpFlags { syn: true, ack: false, psh: false, fin: false, rst: false };
+    pub const SYN_ACK: TcpFlags = TcpFlags { syn: true, ack: true, psh: false, fin: false, rst: false };
+    pub const ACK: TcpFlags = TcpFlags { syn: false, ack: true, psh: false, fin: false, rst: false };
+    pub const PSH_ACK: TcpFlags = TcpFlags { syn: false, ack: true, psh: true, fin: false, rst: false };
+    pub const FIN_PSH_ACK: TcpFlags = TcpFlags { syn: false, ack: true, psh: true, fin: true, rst: false };
+    pub const RST_ACK: TcpFlags = TcpFlags { syn: false, ack: true, psh: false, fin: false, rst: true };
+
+    /// `SYN, ACK` style list, like packet analyzers print it.
+    pub fn label(self) -> String {
+        let names = [(self.fin, "FIN"), (self.syn, "SYN"), (self.rst, "RST"), (self.psh, "PSH"), (self.ack, "ACK")];
+        names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// An HTTP/1.0 message (one request, one response, then the connection closes).
+#[derive(Clone, Debug)]
+pub enum HttpMessage {
+    Request { method: String, host: String, path: String },
+    Response { status: u16, reason: String, body: String },
+}
+
+impl HttpMessage {
+    /// Size on the wire, used for sequence/acknowledgement numbers.
+    pub fn len(&self) -> u32 {
+        let n = match self {
+            HttpMessage::Request { method, host, path } => method.len() + path.len() + host.len() + 30,
+            HttpMessage::Response { reason, body, .. } => reason.len() + body.len() + 60,
+        };
+        n as u32
+    }
+}
+
+/// A DNS query or response (one question, at most one A record).
+#[derive(Clone, Debug)]
+pub struct DnsMessage {
+    pub id: u16,
+    pub response: bool,
+    pub name: String,
+    /// Responses: the address found, `None` with `NxDomain`.
+    pub answer: Option<Ipv4Addr>,
+    pub rcode: DnsRcode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DnsRcode {
+    NoError,
+    /// The name does not exist.
+    NxDomain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NtpMode {
+    /// A client asking for the time (mode 3).
+    Client,
+    /// The server's answer (mode 4).
+    Server,
+}
+
+/// An NTP message. Times are milliseconds since 1970-01-01 UTC (real NTP
+/// counts seconds since 1900 with fractions; the idea is the same).
+#[derive(Clone, Debug)]
+pub struct NtpMessage {
+    pub mode: NtpMode,
+    /// 1 = the server has its own reference clock; 16 = not synchronized.
+    pub stratum: u8,
+    /// Client: when it sent the request (its own clock). Server: copied back.
+    pub originate_ms: u64,
+    /// Server: its clock when it sent the answer.
+    pub transmit_ms: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -179,6 +278,8 @@ pub struct UdpDatagram {
 pub enum UdpData {
     Dhcp(DhcpMessage),
     Hsrp(HsrpMessage),
+    Dns(DnsMessage),
+    Ntp(NtpMessage),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,6 +379,10 @@ impl Frame {
                 IpPayload::Icmp(_) => PacketKind::Icmp,
                 IpPayload::Udp(UdpDatagram { data: UdpData::Dhcp(_), .. }) => PacketKind::Dhcp,
                 IpPayload::Udp(UdpDatagram { data: UdpData::Hsrp(_), .. }) => PacketKind::Hsrp,
+                IpPayload::Udp(UdpDatagram { data: UdpData::Dns(_), .. }) => PacketKind::Dns,
+                IpPayload::Udp(UdpDatagram { data: UdpData::Ntp(_), .. }) => PacketKind::Ntp,
+                IpPayload::Tcp(TcpSegment { http: Some(_), .. }) => PacketKind::Http,
+                IpPayload::Tcp(_) => PacketKind::Tcp,
             },
         }
     }
@@ -322,6 +427,28 @@ impl Frame {
                     h.virtual_ip,
                     p.src
                 ),
+                IpPayload::Udp(UdpDatagram { data: UdpData::Dns(d), .. }) => match (d.response, d.answer) {
+                    (false, _) => format!("Standard query 0x{:04X} A {} ({} → {})", d.id, d.name, p.src, p.dst),
+                    (true, Some(ip)) => format!("Standard query response 0x{:04X} A {} → {ip}", d.id, d.name),
+                    (true, None) => format!("Standard query response 0x{:04X} No such name {}", d.id, d.name),
+                },
+                IpPayload::Udp(UdpDatagram { data: UdpData::Ntp(n), .. }) => match n.mode {
+                    NtpMode::Client => format!("NTP client request {} → {}", p.src, p.dst),
+                    NtpMode::Server => format!(
+                        "NTP server reply {} → {}, stratum {}, time {}",
+                        p.src,
+                        p.dst,
+                        n.stratum,
+                        crate::ntp::format_utc(n.transmit_ms)
+                    ),
+                },
+                IpPayload::Tcp(t) => match &t.http {
+                    Some(HttpMessage::Request { method, host, path }) => format!("{method} http://{host}{path} HTTP/1.0"),
+                    Some(HttpMessage::Response { status, reason, body }) => {
+                        format!("HTTP/1.0 {status} {reason} ({} bytes, {} → {})", body.len(), p.src, p.dst)
+                    }
+                    None => format!("{} → {} [{}] seq={} ack={}", t.src_port, t.dst_port, t.flags.label(), t.seq, t.ack),
+                },
             },
             FramePayload::Lacp(l) => format!(
                 "LACPDU {} key {} port {} {}{}",
@@ -385,6 +512,7 @@ impl Frame {
                 let protocol = match p.payload {
                     IpPayload::Icmp(_) => "ICMP (1)",
                     IpPayload::Udp(_) => "UDP (17)",
+                    IpPayload::Tcp(_) => "TCP (6)",
                 };
                 layers.push(
                     Layer::new("IPv4")
@@ -418,6 +546,72 @@ impl Frame {
                                 .field("Group", h.group)
                                 .field("Virtual IP", h.virtual_ip),
                         );
+                    }
+                    IpPayload::Udp(UdpDatagram { src_port, dst_port, data: UdpData::Dns(d) }) => {
+                        layers.push(Layer::new("UDP").field("Source port", src_port).field("Destination port", dst_port));
+                        let mut dns = Layer::new("DNS")
+                            .field("Transaction ID", format!("0x{:04X}", d.id))
+                            .field("Flags", if d.response { "Response" } else { "Standard query" })
+                            .field("Question", format!("{} type A, class IN", d.name));
+                        if d.response {
+                            dns = dns.field(
+                                "Reply code",
+                                match d.rcode {
+                                    DnsRcode::NoError => "No error (0)",
+                                    DnsRcode::NxDomain => "No such name (3)",
+                                },
+                            );
+                            dns = dns.field(
+                                "Answer",
+                                d.answer.map(|ip| format!("{} type A, addr {ip}", d.name)).unwrap_or_else(|| "-".into()),
+                            );
+                        }
+                        layers.push(dns);
+                    }
+                    IpPayload::Udp(UdpDatagram { src_port, dst_port, data: UdpData::Ntp(n) }) => {
+                        layers.push(Layer::new("UDP").field("Source port", src_port).field("Destination port", dst_port));
+                        let time = |ms: u64| if ms == 0 { "-".to_string() } else { crate::ntp::format_utc(ms) };
+                        layers.push(
+                            Layer::new("NTP")
+                                .field("Version", 4)
+                                .field(
+                                    "Mode",
+                                    match n.mode {
+                                        NtpMode::Client => "client (3)",
+                                        NtpMode::Server => "server (4)",
+                                    },
+                                )
+                                .field("Stratum", n.stratum)
+                                .field("Originate timestamp", time(n.originate_ms))
+                                .field("Transmit timestamp", time(n.transmit_ms)),
+                        );
+                    }
+                    IpPayload::Tcp(t) => {
+                        layers.push(
+                            Layer::new("TCP")
+                                .field("Source port", t.src_port)
+                                .field("Destination port", t.dst_port)
+                                .field("Sequence number", format!("{} (relative)", t.seq))
+                                .field("Acknowledgment number", format!("{} (relative)", t.ack))
+                                .field("Flags", t.flags.label()),
+                        );
+                        match &t.http {
+                            Some(HttpMessage::Request { method, host, path }) => layers.push(
+                                Layer::new("HTTP")
+                                    .field("Request", format!("{method} {path} HTTP/1.0"))
+                                    .field("Host", host)
+                                    .field("User-Agent", "NetSim Browser")
+                                    .field("Connection", "close"),
+                            ),
+                            Some(HttpMessage::Response { status, reason, body }) => layers.push(
+                                Layer::new("HTTP")
+                                    .field("Status", format!("HTTP/1.0 {status} {reason}"))
+                                    .field("Content-Type", "text/html; charset=utf-8")
+                                    .field("Content-Length", body.len())
+                                    .field("Connection", "close"),
+                            ),
+                            None => {}
+                        }
                     }
                     IpPayload::Udp(u) => {
                         layers.push(Layer::new("UDP").field("Source port", u.src_port).field("Destination port", u.dst_port));

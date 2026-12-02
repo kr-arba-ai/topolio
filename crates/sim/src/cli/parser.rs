@@ -100,6 +100,14 @@ pub enum Cmd {
     ShowStandbyBrief,
     /// `interface range fa0/1 - 4, fa0/6`.
     InterfaceRange,
+    // NTP and clock (routers)
+    NtpServer,
+    NoNtpServer,
+    ClockTimezone,
+    NoClockTimezone,
+    ShowClock,
+    ShowNtpStatus,
+    ShowNtpAssociations,
 }
 
 /// One token of a command pattern. The `&str`s are `?` help texts.
@@ -217,6 +225,25 @@ static ROUTER_EXEC: &[Spec] = &[
         ],
     ),
     spec(Cmd::ShowIpRoute, &[SHOW, SHOW_IP, Kw("route", "IP routing table")]),
+];
+
+const SHOW_NTP: Tok = Kw("ntp", "Network time protocol");
+
+/// The clock and NTP client, on routers.
+static CLOCK_EXEC: &[Spec] = &[
+    spec(Cmd::ShowClock, &[SHOW, Kw("clock", "Display the system clock")]),
+    spec(Cmd::ShowNtpStatus, &[SHOW, SHOW_NTP, Kw("status", "NTP status")]),
+    spec(Cmd::ShowNtpAssociations, &[SHOW, SHOW_NTP, Kw("associations", "NTP associations")]),
+];
+
+const NTP_SERVER: [Tok; 2] = [Kw("ntp", "Configure NTP"), Kw("server", "Configure NTP server")];
+const CLOCK_TZ: [Tok; 2] = [Kw("clock", "Configure time-of-day clock"), Kw("timezone", "Configure time zone")];
+
+static CLOCK_GLOBAL: &[Spec] = &[
+    spec(Cmd::NtpServer, &[NTP_SERVER[0], NTP_SERVER[1], Ip("IP address of peer")]),
+    spec(Cmd::NoNtpServer, &[NO, NTP_SERVER[0], NTP_SERVER[1], Ip("IP address of peer")]),
+    spec(Cmd::ClockTimezone, &[CLOCK_TZ[0], CLOCK_TZ[1], Word("name of time zone"), Num(0, 14, "Hours offset from UTC")]),
+    spec(Cmd::NoClockTimezone, &[NO, CLOCK_TZ[0], CLOCK_TZ[1]]),
 ];
 
 // Both the current `mac address-table` and the older `mac-address-table`
@@ -479,9 +506,9 @@ static INTERFACE_COMMON: &[Spec] = &[
 pub fn specs_for(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
     use Platform::*;
     let groups: &[&'static [Spec]] = match (platform, mode) {
-        (Router, CliMode::UserExec) => &[EXEC_COMMON, ROUTER_EXEC, STANDBY_EXEC],
-        (Router, CliMode::PrivExec) => &[EXEC_COMMON, ROUTER_EXEC, STANDBY_EXEC, PRIV_ONLY, ROUTER_PRIV],
-        (Router, CliMode::GlobalConfig) => &[GLOBAL_COMMON, ROUTER_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL],
+        (Router, CliMode::UserExec) => &[EXEC_COMMON, ROUTER_EXEC, STANDBY_EXEC, CLOCK_EXEC],
+        (Router, CliMode::PrivExec) => &[EXEC_COMMON, ROUTER_EXEC, STANDBY_EXEC, CLOCK_EXEC, PRIV_ONLY, ROUTER_PRIV],
+        (Router, CliMode::GlobalConfig) => &[GLOBAL_COMMON, ROUTER_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL, CLOCK_GLOBAL],
         (Router, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => &[ROUTER_INTERFACE, IP_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON],
         (Router, CliMode::DhcpConfig(_)) | (L3Switch, CliMode::DhcpConfig(_)) => &[DHCP_CONFIG],
         (Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC],

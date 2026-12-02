@@ -6,6 +6,10 @@ const KIND_COLORS: Record<string, string> = {
   STP: '#9333ea',
   LACP: '#0891b2',
   HSRP: '#db2777',
+  DNS: '#7c3aed',
+  TCP: '#475569',
+  HTTP: '#ea580c',
+  NTP: '#0d9488',
 };
 
 export function kindColor(kind: string): string {

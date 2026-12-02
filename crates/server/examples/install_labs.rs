@@ -19,12 +19,19 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let data_dir = args.next().unwrap_or_else(|| "data".into());
     let owner = args.next().unwrap_or_else(|| "user1".into());
-    let labs: [(&str, fn() -> Topology); 4] = [
+    let labs: [(&str, fn() -> Topology); 9] = [
         ("wlab-l2-lacp", lab::lacp_l2_lab),
         ("wlab-l3-svi", lab::l3_svi_lab),
         ("wlab-l3-hsrp", lab::l3_hsrp_lab),
         ("wlab-l3-lacp", lab::l3_lacp_lab),
+        ("wlab-srv-dns", lab::server_dns_lab),
+        ("wlab-srv-dhcp", lab::server_dhcp_lab),
+        ("wlab-srv-web", lab::server_web_lab),
+        ("wlab-srv-ntp", lab::server_ntp_lab),
+        ("wlab-srv-all", lab::server_all_lab),
     ];
+    // `ONLY=wlab-srv` installs just the labs whose id starts with it.
+    let only = std::env::var("ONLY").unwrap_or_default();
 
     let db = Connection::open(Path::new(&data_dir).join("netsim.db")).expect("open netsim.db");
     let exists: bool = db
@@ -38,8 +45,12 @@ fn main() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
 
     for (n, (id, build)) in labs.iter().enumerate() {
+        if !id.starts_with(&only) {
+            continue;
+        }
         let mut topology = build();
-        lab::run_for(&mut topology, 3_000);
+        // Long enough for DHCP clients to get their addresses.
+        lab::run_for(&mut topology, 10_000);
         let name = topology.name.clone();
         // Keep the labs in this order in the workspace list.
         db.execute(

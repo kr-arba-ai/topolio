@@ -3,7 +3,7 @@
 
 export type DeviceId = number;
 export type LinkId = number;
-export type DeviceKind = 'router' | 'l3_switch' | 'switch' | 'pc';
+export type DeviceKind = 'router' | 'l3_switch' | 'switch' | 'pc' | 'server';
 export type CableType = 'straight' | 'crossover';
 export type CableChoice = 'auto' | CableType;
 /** Protocol family of a packet. New kinds appear automatically in the filter. */
@@ -61,6 +61,53 @@ export interface DeviceView {
   dhcp_status: 'requesting' | 'bound' | 'failed' | 'released' | null;
   /** Layer 3 switches: SVIs (`interface vlan N`). */
   svis: SviView[];
+  /** PCs and servers: DNS server used for names. */
+  dns_server: string | null;
+  /** Servers: the Services tab. */
+  services: Services | null;
+}
+
+// ----- server services (crates/sim/src/services.rs) -----
+
+export interface DnsRecord {
+  name: string;
+  address: string;
+}
+
+export interface DhcpPool {
+  name: string;
+  default_gateway: string | null;
+  dns_server: string | null;
+  start_ip: string | null;
+  mask: string | null;
+  max_users: number;
+}
+
+export interface DhcpLease {
+  ip: string;
+  mac: string;
+  pool: string;
+}
+
+export interface WebPage {
+  name: string;
+  content: string;
+}
+
+export interface Services {
+  dns: { enabled: boolean; records: DnsRecord[] };
+  dhcp: { enabled: boolean; pools: DhcpPool[]; leases: DhcpLease[] };
+  http: { enabled: boolean; pages: WebPage[] };
+  /** Server clock = host clock + offset_ms. */
+  ntp: { enabled: boolean; offset_ms: number };
+}
+
+/** What a web browser shows: a page or an error. */
+export interface BrowserPage {
+  url: string;
+  status: number | null;
+  body: string | null;
+  error: string | null;
 }
 
 export interface LinkEndView {
@@ -139,6 +186,7 @@ export type ServerMsg =
   | { type: 'console_snapshot'; device: DeviceId; text: string; prompt: string; busy: boolean; history: string[] }
   | { type: 'completion'; device: DeviceId; line: string }
   | ({ type: 'packet' } & PacketEvent)
+  | { type: 'browser'; device: DeviceId; page: BrowserPage }
   | { type: 'saved' }
   | { type: 'error'; message: string };
 
@@ -165,7 +213,9 @@ export type ClientMsg =
   | { type: 'console_input'; device: DeviceId; line: string }
   | { type: 'console_complete'; device: DeviceId; line: string }
   | { type: 'console_break'; device: DeviceId }
-  | { type: 'set_pc_ip'; device: DeviceId; ip: string; mask: string; gateway: string }
+  | { type: 'set_pc_ip'; device: DeviceId; ip: string; mask: string; gateway: string; dns: string }
+  | { type: 'set_services'; device: DeviceId; services: Services }
+  | { type: 'browse'; device: DeviceId; url: string }
   | { type: 'use_pc_dhcp'; device: DeviceId }
   | { type: 'undo' }
   | { type: 'redo' }

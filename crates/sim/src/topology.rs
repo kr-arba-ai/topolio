@@ -5,7 +5,7 @@ use crate::device::{Action, DeviceKind, Node, Timer};
 use crate::events::{PacketEvent, SimEvent};
 use crate::interface::{IfaceAddr, Interface, LinkReport};
 use crate::packet::Frame;
-use crate::pc::{Pc, PC_MODEL};
+use crate::pc::{Pc, PC_MODEL, SERVER_MODEL};
 use crate::router::{Router, ROUTER_MODEL};
 use crate::switch::{Switch, L3_SWITCH_MODEL, SWITCH_MODEL};
 use crate::{DeviceId, LinkId};
@@ -228,6 +228,7 @@ impl Topology {
             DeviceKind::Switch => (Node::Switch(Switch::new(next_mac)), SWITCH_MODEL, "Switch"),
             DeviceKind::L3Switch => (Node::Switch(Switch::new_layer3(next_mac)), L3_SWITCH_MODEL, "L3Switch"),
             DeviceKind::Pc => (Node::Pc(Pc::new(next_mac)), PC_MODEL, "PC"),
+            DeviceKind::Server => (Node::Pc(Pc::new_server(next_mac)), SERVER_MODEL, "Server"),
         };
         self.next_mac = counter;
 
@@ -449,6 +450,18 @@ impl Topology {
         mask: Option<Ipv4Addr>,
         gateway: Option<Ipv4Addr>,
     ) -> Result<(), String> {
+        self.set_host_ip(device, ip, mask, gateway, None)
+    }
+
+    /// Sets a PC's or server's IP address, mask, default gateway and DNS server.
+    pub fn set_host_ip(
+        &mut self,
+        device: DeviceId,
+        ip: Option<Ipv4Addr>,
+        mask: Option<Ipv4Addr>,
+        gateway: Option<Ipv4Addr>,
+        dns: Option<Ipv4Addr>,
+    ) -> Result<(), String> {
         let Some(Node::Pc(pc)) = self.devices.get_mut(&device).map(|d| &mut d.node) else {
             return Err("PC가 아닙니다.".into());
         };
@@ -458,7 +471,37 @@ impl Topology {
             _ => return Err("IP 주소와 서브넷 마스크를 함께 입력하세요.".into()),
         };
         pc.set_ip(addr, gateway).map_err(|e| e.message().to_string())?;
+        pc.dns_server = dns;
         self.rt.dirty = true;
+        Ok(())
+    }
+
+    /// Replaces a server's service configuration (Services tab). DHCP
+    /// leases already handed out are kept.
+    pub fn set_services(&mut self, device: DeviceId, mut services: crate::services::Services) -> Result<(), String> {
+        services.validate()?;
+        let Some(Node::Pc(pc)) = self.devices.get_mut(&device).map(|d| &mut d.node) else {
+            return Err("서버가 아닙니다.".into());
+        };
+        let Some(current) = pc.services.as_mut() else {
+            return Err("서버가 아닙니다.".into());
+        };
+        services.dhcp.leases = std::mem::take(&mut current.dhcp.leases);
+        // Leases of pools that were removed are given up.
+        let pools: Vec<String> = services.dhcp.pools.iter().map(|p| p.name.clone()).collect();
+        services.dhcp.leases.retain(|l| pools.contains(&l.pool));
+        **current = services;
+        self.rt.dirty = true;
+        Ok(())
+    }
+
+    /// Opens a URL in a PC's (or server's) web browser.
+    pub fn browse(&mut self, device: DeviceId, url: &str) -> Result<(), String> {
+        let Some(Node::Pc(pc)) = self.devices.get_mut(&device).map(|d| &mut d.node) else {
+            return Err("웹 브라우저는 PC와 서버에만 있어요.".into());
+        };
+        let actions = pc.browse(url);
+        self.apply(device, actions);
         Ok(())
     }
 
@@ -561,6 +604,7 @@ impl Topology {
                     self.update_link_states(true);
                 }
                 Action::ConsoleStateChanged => self.emit_console_state(device),
+                Action::Browser(page) => self.rt.events.push(SimEvent::Browser { device, page }),
             }
         }
     }

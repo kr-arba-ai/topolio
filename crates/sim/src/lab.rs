@@ -4,6 +4,9 @@ use crate::device::DeviceKind;
 use crate::topology::{CableChoice, Endpoint, Topology};
 use crate::DeviceId;
 
+mod servers;
+pub use servers::{server_all_lab, server_dhcp_lab, server_dns_lab, server_ntp_lab, server_web_lab};
+
 /// Index of `GigabitEthernet0/1` on a switch (after the 24 Fast Ethernet ports).
 const SWITCH_GI0_1: usize = crate::switch::FAST_PORT_COUNT;
 

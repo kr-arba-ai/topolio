@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import type { ConnectionStatus } from '../api/connection';
 import { useSettings } from './settings';
+import { isHost } from '../lib/devices';
 import type {
+  BrowserPage,
   CableChoice,
   ClientMsg,
   DeviceId,
@@ -66,13 +68,22 @@ export interface ConsoleData {
   refill?: { line: string; nonce: number };
 }
 
+/** A PC's web browser: the page shown and whether a load is running. */
+export interface BrowserState {
+  url: string;
+  loading: boolean;
+  page: BrowserPage | null;
+  /** Pages visited, for the back button. */
+  back: string[];
+}
+
 export interface ConsoleWindow {
   device: DeviceId;
   x: number;
   y: number;
   z: number;
   /** `cli` is the IOS command line or the PC command prompt. */
-  tab: 'cli' | 'interfaces' | 'ipconfig';
+  tab: 'cli' | 'interfaces' | 'ipconfig' | 'services' | 'browser';
 }
 
 /** Events kept in the list; older ones are dropped. */
@@ -86,7 +97,7 @@ let pendingEvents: PacketEvent[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 const CONSOLE_TEXT_LIMIT = 200_000;
 /** Filter buttons always shown, whether or not such packets were seen yet. */
-export const KNOWN_PACKET_KINDS = ['ARP', 'ICMP', 'DHCP', 'STP', 'LACP', 'HSRP'];
+export const KNOWN_PACKET_KINDS = ['ARP', 'ICMP', 'DHCP', 'STP', 'LACP', 'HSRP', 'DNS', 'TCP', 'HTTP', 'NTP'];
 
 const savedPref = <T,>(key: string, fallback: T): T => {
   try {
@@ -129,6 +140,7 @@ interface EditorState {
   selectedEventId: number | null;
 
   consoles: Record<DeviceId, ConsoleData>;
+  browsers: Record<DeviceId, BrowserState>;
   windows: ConsoleWindow[];
   toast: string | null;
 
@@ -159,6 +171,9 @@ interface EditorState {
   focusConsole: (device: DeviceId) => void;
   moveConsole: (device: DeviceId, x: number, y: number) => void;
   setConsoleTab: (device: DeviceId, tab: ConsoleWindow['tab']) => void;
+  /** Loads a URL in a device's web browser; `remember` adds the current page to Back. */
+  browse: (device: DeviceId, url: string, remember?: boolean) => void;
+  browseBack: (device: DeviceId) => void;
   showToast: (text: string) => void;
 }
 
@@ -186,6 +201,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   selectedEventId: null,
 
   consoles: {},
+  browsers: {},
   windows: [],
   toast: null,
 
@@ -249,6 +265,12 @@ export const useEditor = create<EditorState>()((set, get) => ({
           if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
           set({ events });
         }, EVENT_BATCH_MS);
+        break;
+      }
+      case 'browser': {
+        const current = get().browsers[msg.device];
+        const state: BrowserState = { back: current?.back ?? [], url: msg.page.url, loading: false, page: msg.page };
+        set({ browsers: { ...get().browsers, [msg.device]: state } });
         break;
       }
       case 'saved':
@@ -348,8 +370,8 @@ export const useEditor = create<EditorState>()((set, get) => ({
     const offset = windows.length * 28;
     const z = topZ(windows) + 1;
     // A new PC usually needs an address first, like Packet Tracer's desktop.
-    const isPc = topology?.devices.find((d) => d.id === device)?.kind === 'pc';
-    const tab = isPc ? 'ipconfig' : 'cli';
+    const kind = topology?.devices.find((d) => d.id === device)?.kind;
+    const tab = kind === 'server' ? 'services' : kind && isHost(kind) ? 'ipconfig' : 'cli';
     set({ windows: [...windows, { device, x: 120 + offset, y: 90 + offset, z, tab }] });
     get().send({ type: 'console_open', device });
   },
@@ -367,6 +389,22 @@ export const useEditor = create<EditorState>()((set, get) => ({
 
   setConsoleTab: (device, tab) =>
     set({ windows: get().windows.map((w) => (w.device === device ? { ...w, tab } : w)) }),
+
+  browse: (device, url, remember = true) => {
+    const current = get().browsers[device];
+    const back = current?.page && remember ? [...current.back, current.page.url].slice(-30) : current?.back ?? [];
+    set({ browsers: { ...get().browsers, [device]: { page: current?.page ?? null, back, url, loading: true } } });
+    get().send({ type: 'browse', device, url });
+  },
+
+  browseBack: (device) => {
+    const current = get().browsers[device];
+    if (!current || current.back.length === 0) return;
+    const back = current.back.slice(0, -1);
+    const url = current.back[current.back.length - 1];
+    set({ browsers: { ...get().browsers, [device]: { ...current, back, url, loading: true } } });
+    get().send({ type: 'browse', device, url });
+  },
 
   showToast: (toast) => {
     set({ toast });

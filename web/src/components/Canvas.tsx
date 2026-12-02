@@ -504,7 +504,7 @@ export function Canvas() {
                     if (tool.kind === 'select') openConsole(d.id);
                   }}
                 >
-                  <title>{d.kind === 'pc' ? `${d.name} (${d.model})` : `${d.name} (${d.model})\nhostname: ${d.hostname}`}</title>
+                  <title>{d.kind === 'pc' || d.kind === 'server' ? `${d.name} (${d.model})` : `${d.name} (${d.model})\nhostname: ${d.hostname}`}</title>
                   <rect className="node-tile" x={-half} y={-half} width={size} height={size} rx={size * 0.22} />
                   <text className="node-icon" x={0} y={1} style={{ fontSize: size * 0.62 }}>
                     {DEVICE_INFO[d.kind].icon}

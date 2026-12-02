@@ -1,0 +1,35 @@
+//! WebSocket messages. Every message is JSON with a `type` field.
+//! The TypeScript mirror lives in `web/src/api/protocol.ts`.
+
+use crate::domain::User;
+use netsim_sim::{CableChoice, DeviceId, DeviceKind, Endpoint, LinkId, PacketEvent, TopologyView};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMsg {
+    AddDevice { kind: DeviceKind, x: f64, y: f64 },
+    MoveDevice { id: DeviceId, x: f64, y: f64 },
+    DeleteDevice { id: DeviceId },
+    Connect { a: Endpoint, b: Endpoint, cable: CableChoice },
+    DeleteLink { id: LinkId },
+    /// Ask for a console's scroll-back when its window opens.
+    ConsoleOpen { device: DeviceId },
+    ConsoleInput { device: DeviceId, line: String },
+    ConsoleComplete { device: DeviceId, line: String },
+    Save,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg {
+    Hello { user: User, workspace: String, topology: String, link_delay_ms: u64 },
+    Snapshot { topology: TopologyView },
+    Console { device: DeviceId, text: String },
+    ConsoleState { device: DeviceId, prompt: String, busy: bool },
+    ConsoleSnapshot { device: DeviceId, text: String, prompt: String, busy: bool },
+    Completion { device: DeviceId, line: String },
+    Packet(PacketEvent),
+    Saved,
+    Error { message: String },
+}

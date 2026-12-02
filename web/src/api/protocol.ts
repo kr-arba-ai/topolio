@@ -1,0 +1,108 @@
+// WebSocket message types. Mirrors crates/server/src/protocol.rs and
+// crates/sim/src/view.rs; keep both sides in sync.
+
+export type DeviceId = number;
+export type LinkId = number;
+export type DeviceKind = 'router';
+export type CableType = 'straight' | 'crossover';
+export type CableChoice = 'auto' | CableType;
+/** Protocol family of a packet. New kinds appear automatically in the filter. */
+export type PacketKind = 'ARP' | 'ICMP' | (string & {});
+
+export interface InterfaceView {
+  index: number;
+  name: string;
+  short_name: string;
+  mac: string;
+  ip: string | null;
+  mask: string | null;
+  prefix: number | null;
+  description: string | null;
+  admin_up: boolean;
+  oper_up: boolean;
+  link: LinkId | null;
+}
+
+export interface DeviceView {
+  id: DeviceId;
+  kind: DeviceKind;
+  model: string;
+  name: string;
+  hostname: string;
+  x: number;
+  y: number;
+  interfaces: InterfaceView[];
+}
+
+export interface LinkEndView {
+  device: DeviceId;
+  iface: number;
+  name: string;
+  short_name: string;
+  up: boolean;
+}
+
+export interface LinkView {
+  id: LinkId;
+  cable: CableType;
+  up: boolean;
+  a: LinkEndView;
+  b: LinkEndView;
+}
+
+export interface TopologyView {
+  name: string;
+  devices: DeviceView[];
+  links: LinkView[];
+}
+
+export interface PacketLayer {
+  name: string;
+  fields: [string, string][];
+}
+
+export interface PacketEvent {
+  id: number;
+  time_ms: number;
+  kind: PacketKind;
+  link: LinkId;
+  from_device: DeviceId;
+  from_iface: string;
+  to_device: DeviceId;
+  to_iface: string;
+  duration_ms: number;
+  summary: string;
+  layers: PacketLayer[];
+}
+
+export interface User {
+  id: string;
+  display_name: string;
+}
+
+export interface Endpoint {
+  device: DeviceId;
+  iface: number;
+}
+
+export type ServerMsg =
+  | { type: 'hello'; user: User; workspace: string; topology: string; link_delay_ms: number }
+  | { type: 'snapshot'; topology: TopologyView }
+  | { type: 'console'; device: DeviceId; text: string }
+  | { type: 'console_state'; device: DeviceId; prompt: string; busy: boolean }
+  | { type: 'console_snapshot'; device: DeviceId; text: string; prompt: string; busy: boolean }
+  | { type: 'completion'; device: DeviceId; line: string }
+  | ({ type: 'packet' } & PacketEvent)
+  | { type: 'saved' }
+  | { type: 'error'; message: string };
+
+export type ClientMsg =
+  | { type: 'add_device'; kind: DeviceKind; x: number; y: number }
+  | { type: 'move_device'; id: DeviceId; x: number; y: number }
+  | { type: 'delete_device'; id: DeviceId }
+  | { type: 'connect'; a: Endpoint; b: Endpoint; cable: CableChoice }
+  | { type: 'delete_link'; id: LinkId }
+  | { type: 'console_open'; device: DeviceId }
+  | { type: 'console_input'; device: DeviceId; line: string }
+  | { type: 'console_complete'; device: DeviceId; line: string }
+  | { type: 'save' };

@@ -1,0 +1,89 @@
+//! MAC and IPv4 address helpers.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::net::Ipv4Addr;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct MacAddr(pub [u8; 6]);
+
+impl MacAddr {
+    pub const BROADCAST: MacAddr = MacAddr([0xff; 6]);
+    pub const ZERO: MacAddr = MacAddr([0; 6]);
+
+    /// Builds a unique, locally administered address (`02:4e:53` = "NS").
+    pub fn from_counter(n: u64) -> Self {
+        let b = n.to_be_bytes();
+        MacAddr([0x02, 0x4e, 0x53, b[5], b[6], b[7]])
+    }
+
+    pub fn is_broadcast(&self) -> bool {
+        *self == Self::BROADCAST
+    }
+}
+
+/// Dotted form used by IOS, e.g. `024e.5300.0001`.
+impl fmt::Display for MacAddr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let b = self.0;
+        write!(
+            f,
+            "{:02x}{:02x}.{:02x}{:02x}.{:02x}{:02x}",
+            b[0], b[1], b[2], b[3], b[4], b[5]
+        )
+    }
+}
+
+/// Returns the prefix length of a contiguous netmask, or `None` if the mask
+/// has holes (e.g. 255.0.255.0).
+pub fn mask_to_prefix(mask: Ipv4Addr) -> Option<u8> {
+    let m = u32::from(mask);
+    let ones = m.leading_ones();
+    let rest = m.checked_shl(ones).unwrap_or(0);
+    (rest == 0).then_some(ones as u8)
+}
+
+pub fn prefix_to_mask(prefix: u8) -> Ipv4Addr {
+    if prefix == 0 {
+        Ipv4Addr::new(0, 0, 0, 0)
+    } else {
+        Ipv4Addr::from(u32::MAX << (32 - prefix as u32))
+    }
+}
+
+pub fn network(ip: Ipv4Addr, mask: Ipv4Addr) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(ip) & u32::from(mask))
+}
+
+pub fn broadcast(ip: Ipv4Addr, mask: Ipv4Addr) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(ip) | !u32::from(mask))
+}
+
+/// Prefix length of the classful network an address belongs to (A/B/C).
+pub fn classful_prefix(ip: Ipv4Addr) -> u8 {
+    match ip.octets()[0] {
+        0..=127 => 8,
+        128..=191 => 16,
+        192..=223 => 24,
+        _ => 32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks() {
+        assert_eq!(mask_to_prefix(Ipv4Addr::new(255, 255, 255, 0)), Some(24));
+        assert_eq!(mask_to_prefix(Ipv4Addr::new(255, 255, 255, 255)), Some(32));
+        assert_eq!(mask_to_prefix(Ipv4Addr::new(0, 0, 0, 0)), Some(0));
+        assert_eq!(mask_to_prefix(Ipv4Addr::new(255, 0, 255, 0)), None);
+        assert_eq!(prefix_to_mask(30), Ipv4Addr::new(255, 255, 255, 252));
+    }
+
+    #[test]
+    fn mac_display() {
+        assert_eq!(MacAddr::from_counter(1).to_string(), "024e.5300.0001");
+    }
+}

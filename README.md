@@ -1,0 +1,82 @@
+# NetSim
+
+패킷 트레이서 스타일의 웹 네트워크 시뮬레이터입니다. 시뮬레이션은 전부 Rust 서버에서 돌고,
+브라우저는 웹소켓으로 상태를 받아 그리기만 합니다.
+
+## 실행
+
+필요한 것: Rust 1.80 이상, Node.js 20 이상
+
+```bash
+# 1) 클라이언트 빌드 (web/dist 생성)
+cd web && npm install && npm run build && cd ..
+
+# 2) 서버 실행 → http://127.0.0.1:8080
+cargo run --release
+```
+
+개발할 때는 서버(`cargo run`)와 `cd web && npm run dev`를 같이 띄우고 http://localhost:5173 으로 접속하면
+프론트 코드를 고칠 때마다 바로 반영됩니다. (Vite가 `/ws`, `/api`를 8080으로 넘겨줍니다.)
+
+| 환경 변수 | 기본값 | 설명 |
+| --- | --- | --- |
+| `NETSIM_ADDR` | `127.0.0.1:8080` | 서버 주소 |
+| `NETSIM_WEB_DIR` | `web/dist` | 빌드된 클라이언트 위치 |
+| `NETSIM_DATA_DIR` | `./data` | 토폴로지 저장 위치 |
+
+테스트: `cargo test` (엔진: CLI 파서, 라우터 2대 ping, 3대 정적 라우팅 등)
+
+## 구조
+
+```
+crates/sim      시뮬레이션 엔진 (네트워크/HTTP를 모르는 순수 Rust)
+  addr.rs         MAC/IPv4 유틸
+  packet.rs       이더넷 프레임, ARP, IPv4, ICMP
+  router.rs       라우터: 인터페이스, 라우팅 테이블, ARP, 포워딩, ping
+  cli/            IOS 스타일 CLI (parser: 문법·약어·? 도움말·Tab 완성 / commands / show)
+  topology.rs     장치·케이블·시뮬레이션 시계·이벤트 큐
+  view.rs         클라이언트로 보내는 읽기 전용 스냅샷
+crates/server   axum 서버
+  domain.rs       사용자 → 워크스페이스 → 토폴로지 식별자
+  auth.rs         현재 사용자/권한 (지금은 로컬 사용자 1명, 로그인 붙일 자리)
+  store.rs        저장소 인터페이스 + JSON 파일 구현
+  session.rs      열려 있는 토폴로지 1개 = 세션 1개, 시계 구동·브로드캐스트·자동 저장
+  protocol.rs     웹소켓 메시지 정의
+web/            React + TypeScript + Vite
+  src/api         프로토콜 타입, 웹소켓 연결(자동 재접속)
+  src/store       Zustand 상태 (토폴로지, 도구, 이벤트 목록, 필터, 콘솔 창)
+  src/components  캔버스, 팔레트, 패킷 애니메이션, 이벤트 패널, CLI 창
+  src/pages       화면 단위 (지금은 편집기. 로그인·워크스페이스 화면이 여기에 추가됨)
+```
+
+### 왜 서버에서 돌리나
+
+Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되지 않습니다. 반면 브라우저 JS는 빌드해도
+압축(minify)만 될 뿐 난독화가 아니라서 마음먹으면 읽을 수 있습니다. 그래서 라우팅·ARP·CLI 같은 로직은
+전부 서버에 두고, 클라이언트는 화면과 입력만 담당합니다. 클라이언트가 받는 것은 `view.rs`의 스냅샷과
+패킷 이벤트뿐입니다.
+
+### 나중을 위한 자리
+
+- 로그인: `auth.rs`의 `current_user`가 세션 쿠키를 읽도록 바꾸면 됩니다.
+- 워크스페이스 화면: 이미 모든 URL이 `/w/{workspace}/t/{topology}` 형태이고,
+  `GET /api/workspaces/{ws}/topologies`가 저장된 목록을 돌려줍니다.
+- DB 저장: `TopologyStore` 트레이트를 구현하면 됩니다.
+- 새 장치(스위치, PC): `topology.rs`의 `DeviceKind`와 `Device`에 추가합니다. 라우터와 같은
+  `Action` 방식(장치는 "할 일 목록"만 돌려주고 토폴로지가 실행)을 따르면 됩니다.
+
+## 1단계에서 되는 것
+
+- 라우터 NR-1000 (GigabitEthernet0/0~0/2, 기본 shutdown)
+- 케이블: 자동 / 스트레이트 / 크로스오버. 라우터끼리는 크로스오버여야 링크가 올라옵니다.
+  포트 점: 초록 = up, 빨강 = down
+- CLI: `enable`, `disable`, `configure terminal`, `hostname`, `interface`, `ip address`, `shutdown`,
+  `description`, `ip route`, `no ...`, `do ...`, `end`, `exit`, `ping`, `show ip interface brief`,
+  `show ip route`, `show arp`, `show interfaces`, `show running-config`, `show startup-config`,
+  `show version`, `write memory`, `copy running-config startup-config`, `clear arp-cache`.
+  약어(`sh ip int br`, `conf t`, `no sh`), `?` 도움말, Tab 완성, 방향키 히스토리, IOS식 오류 메시지
+- 첫 ping은 ARP 때문에 `.!!!!`, 이후 `!!!!!`
+- 패킷 이벤트 목록(브라우저에 누적, 최대 5000개), 종류별 필터, 애니메이션 on/off, 클릭하면 계층별 상세
+- 저장: 저장 버튼 / Ctrl+S, 변경 후 5초 뒤 자동 저장
+
+케이블 지연을 400ms로 일부러 늦춰서 패킷 움직임이 보이게 했습니다. 그래서 ping 왕복 시간도 800ms로 나옵니다.

@@ -1,0 +1,57 @@
+//! What the engine reports to the outside world.
+
+use crate::{DeviceId, LinkId};
+use serde::Serialize;
+
+/// Protocol family of a packet, used by the client to filter and colour the
+/// event list. New protocols (STP, OSPF, ...) are added here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum PacketKind {
+    Arp,
+    Icmp,
+}
+
+/// One protocol layer of a packet, shown in the client's detail pane.
+#[derive(Clone, Debug, Serialize)]
+pub struct Layer {
+    pub name: String,
+    pub fields: Vec<(String, String)>,
+}
+
+impl Layer {
+    pub fn new(name: impl Into<String>) -> Self {
+        Layer { name: name.into(), fields: Vec::new() }
+    }
+
+    pub fn field(mut self, key: &str, value: impl ToString) -> Self {
+        self.fields.push((key.to_string(), value.to_string()));
+        self
+    }
+}
+
+/// A frame leaving one device towards another over a cable.
+#[derive(Clone, Debug, Serialize)]
+pub struct PacketEvent {
+    pub id: u64,
+    pub time_ms: u64,
+    pub kind: PacketKind,
+    pub link: LinkId,
+    pub from_device: DeviceId,
+    pub from_iface: String,
+    pub to_device: DeviceId,
+    pub to_iface: String,
+    /// How long the frame takes to cross the cable (for the animation).
+    pub duration_ms: u64,
+    pub summary: String,
+    pub layers: Vec<Layer>,
+}
+
+#[derive(Clone, Debug)]
+pub enum SimEvent {
+    /// Text printed on a device console.
+    Console { device: DeviceId, text: String },
+    /// The console prompt changed or the console became (un)busy.
+    ConsoleState { device: DeviceId, prompt: String, busy: bool },
+    Packet(PacketEvent),
+}

@@ -1,0 +1,261 @@
+import { create } from 'zustand';
+import type { ConnectionStatus } from '../api/connection';
+import type {
+  CableChoice,
+  ClientMsg,
+  DeviceId,
+  Endpoint,
+  LinkId,
+  PacketEvent,
+  ServerMsg,
+  TopologyView,
+  User,
+} from '../api/protocol';
+
+/** What a click on the canvas does. */
+export type Tool =
+  | { kind: 'select' }
+  | { kind: 'delete' }
+  | { kind: 'place'; device: 'router' }
+  | { kind: 'cable'; cable: CableChoice; from?: Endpoint };
+
+export type Selection = { kind: 'device'; id: DeviceId } | { kind: 'link'; id: LinkId } | null;
+
+export interface ConsoleData {
+  text: string;
+  prompt: string;
+  busy: boolean;
+  /** Text to put back in the input after `?` or Tab; `nonce` makes repeats re-trigger. */
+  refill?: { line: string; nonce: number };
+}
+
+export interface ConsoleWindow {
+  device: DeviceId;
+  x: number;
+  y: number;
+  z: number;
+  tab: 'cli' | 'interfaces';
+}
+
+/** Events kept in the list; older ones are dropped. */
+const MAX_EVENTS = 5000;
+const CONSOLE_TEXT_LIMIT = 200_000;
+export const KNOWN_PACKET_KINDS = ['ARP', 'ICMP'];
+
+const savedPref = <T,>(key: string, fallback: T): T => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : (JSON.parse(raw) as T);
+  } catch {
+    return fallback;
+  }
+};
+const savePref = (key: string, value: unknown) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* preferences are best effort */
+  }
+};
+
+interface EditorState {
+  status: ConnectionStatus;
+  saveState: 'saved' | 'unsaved';
+  user: User | null;
+  workspace: string;
+  topologyId: string;
+  topology: TopologyView | null;
+
+  tool: Tool;
+  selection: Selection;
+  showPortLabels: boolean;
+
+  events: PacketEvent[];
+  /** Packet kinds hidden from the list and the animation. */
+  hiddenKinds: string[];
+  animate: boolean;
+  selectedEventId: number | null;
+
+  consoles: Record<DeviceId, ConsoleData>;
+  windows: ConsoleWindow[];
+  toast: string | null;
+
+  /** Set by the page that owns the connection. */
+  send: (msg: ClientMsg) => void;
+
+  receive: (msg: ServerMsg) => void;
+  setStatus: (s: ConnectionStatus) => void;
+  edit: (msg: ClientMsg) => void;
+  setTool: (tool: Tool) => void;
+  select: (s: Selection) => void;
+  togglePortLabels: () => void;
+  toggleKind: (kind: string) => void;
+  showAllKinds: () => void;
+  setAnimate: (on: boolean) => void;
+  clearEvents: () => void;
+  selectEvent: (id: number | null) => void;
+  openConsole: (device: DeviceId) => void;
+  closeConsole: (device: DeviceId) => void;
+  focusConsole: (device: DeviceId) => void;
+  moveConsole: (device: DeviceId, x: number, y: number) => void;
+  setConsoleTab: (device: DeviceId, tab: ConsoleWindow['tab']) => void;
+  showToast: (text: string) => void;
+}
+
+let refillNonce = 0;
+let toastTimer: number | undefined;
+
+export const useEditor = create<EditorState>()((set, get) => ({
+  status: 'connecting',
+  saveState: 'saved',
+  user: null,
+  workspace: '',
+  topologyId: '',
+  topology: null,
+
+  tool: { kind: 'select' },
+  selection: null,
+  showPortLabels: savedPref('netsim.portLabels', true),
+
+  events: [],
+  hiddenKinds: savedPref<string[]>('netsim.hiddenKinds', []),
+  animate: savedPref('netsim.animate', true),
+  selectedEventId: null,
+
+  consoles: {},
+  windows: [],
+  toast: null,
+
+  send: () => {},
+
+  receive: (msg) => {
+    switch (msg.type) {
+      case 'hello':
+        set({ user: msg.user, workspace: msg.workspace, topologyId: msg.topology });
+        // Re-attach console windows that were open before a reconnect.
+        for (const w of get().windows) get().send({ type: 'console_open', device: w.device });
+        break;
+      case 'snapshot': {
+        const ids = new Set(msg.topology.devices.map((d) => d.id));
+        const linkIds = new Set(msg.topology.links.map((l) => l.id));
+        const { selection, windows } = get();
+        const selectionGone =
+          (selection?.kind === 'device' && !ids.has(selection.id)) ||
+          (selection?.kind === 'link' && !linkIds.has(selection.id));
+        set({
+          topology: msg.topology,
+          windows: windows.filter((w) => ids.has(w.device)),
+          selection: selectionGone ? null : selection,
+        });
+        break;
+      }
+      case 'console':
+        updateConsole(msg.device, (c) => ({ ...c, text: trimText(c.text + msg.text) }));
+        break;
+      case 'console_state':
+        updateConsole(msg.device, (c) => ({ ...c, prompt: msg.prompt, busy: msg.busy }));
+        break;
+      case 'console_snapshot':
+        updateConsole(msg.device, (c) => ({ ...c, text: msg.text, prompt: msg.prompt, busy: msg.busy }));
+        break;
+      case 'completion':
+        updateConsole(msg.device, (c) => ({ ...c, refill: { line: msg.line, nonce: ++refillNonce } }));
+        break;
+      case 'packet': {
+        const { type: _type, ...event } = msg;
+        const events = [...get().events, event];
+        if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
+        set({ events });
+        break;
+      }
+      case 'saved':
+        set({ saveState: 'saved' });
+        break;
+      case 'error':
+        get().showToast(msg.message);
+        break;
+    }
+  },
+
+  setStatus: (status) => set({ status }),
+
+  edit: (msg) => {
+    get().send(msg);
+    set({ saveState: 'unsaved' });
+  },
+
+  setTool: (tool) => set({ tool }),
+  select: (selection) => set({ selection }),
+
+  togglePortLabels: () => {
+    const showPortLabels = !get().showPortLabels;
+    savePref('netsim.portLabels', showPortLabels);
+    set({ showPortLabels });
+  },
+
+  toggleKind: (kind) => {
+    const hidden = get().hiddenKinds;
+    const hiddenKinds = hidden.includes(kind) ? hidden.filter((k) => k !== kind) : [...hidden, kind];
+    savePref('netsim.hiddenKinds', hiddenKinds);
+    set({ hiddenKinds });
+  },
+
+  showAllKinds: () => {
+    savePref('netsim.hiddenKinds', []);
+    set({ hiddenKinds: [] });
+  },
+
+  setAnimate: (animate) => {
+    savePref('netsim.animate', animate);
+    set({ animate });
+  },
+
+  clearEvents: () => set({ events: [], selectedEventId: null }),
+  selectEvent: (selectedEventId) => set({ selectedEventId }),
+
+  openConsole: (device) => {
+    const { windows } = get();
+    if (windows.some((w) => w.device === device)) {
+      get().focusConsole(device);
+      return;
+    }
+    const offset = windows.length * 28;
+    const z = topZ(windows) + 1;
+    set({ windows: [...windows, { device, x: 120 + offset, y: 90 + offset, z, tab: 'cli' }] });
+    get().send({ type: 'console_open', device });
+  },
+
+  closeConsole: (device) => set({ windows: get().windows.filter((w) => w.device !== device) }),
+
+  focusConsole: (device) => {
+    const windows = get().windows;
+    const z = topZ(windows) + 1;
+    set({ windows: windows.map((w) => (w.device === device ? { ...w, z } : w)) });
+  },
+
+  moveConsole: (device, x, y) =>
+    set({ windows: get().windows.map((w) => (w.device === device ? { ...w, x, y } : w)) }),
+
+  setConsoleTab: (device, tab) =>
+    set({ windows: get().windows.map((w) => (w.device === device ? { ...w, tab } : w)) }),
+
+  showToast: (toast) => {
+    set({ toast });
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => set({ toast: null }), 4000);
+  },
+}));
+
+function updateConsole(device: DeviceId, fn: (c: ConsoleData) => ConsoleData) {
+  const consoles = useEditor.getState().consoles;
+  const current = consoles[device] ?? { text: '', prompt: '', busy: false };
+  useEditor.setState({ consoles: { ...consoles, [device]: fn(current) } });
+}
+
+function trimText(text: string): string {
+  return text.length > CONSOLE_TEXT_LIMIT ? text.slice(text.length - CONSOLE_TEXT_LIMIT) : text;
+}
+
+function topZ(windows: ConsoleWindow[]): number {
+  return windows.reduce((max, w) => Math.max(max, w.z), 10);
+}

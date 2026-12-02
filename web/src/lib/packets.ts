@@ -1,0 +1,14 @@
+/** Colour of each packet kind in the event list and the animation. */
+const KIND_COLORS: Record<string, string> = {
+  ARP: '#d97706',
+  ICMP: '#2563eb',
+};
+
+export function kindColor(kind: string): string {
+  return KIND_COLORS[kind] ?? '#64748b';
+}
+
+/** Simulated clock in seconds, like "0.400". */
+export function formatTime(ms: number): string {
+  return (ms / 1000).toFixed(3);
+}

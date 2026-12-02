@@ -1,0 +1,209 @@
+//! A running topology shared by every client that has it open.
+//!
+//! The session owns the [`Topology`], advances its clock on a timer, and
+//! broadcasts what happened (console text, packets, new snapshots) to all
+//! connected clients. Each client sends edits through [`Session::handle`].
+
+use crate::domain::TopologyKey;
+use crate::protocol::{ClientMsg, ServerMsg};
+use crate::store::TopologyStore;
+use netsim_sim::{DeviceKind, SimEvent, Topology};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
+
+const TICK: Duration = Duration::from_millis(15);
+const AUTOSAVE_AFTER: Duration = Duration::from_secs(5);
+
+pub struct Session {
+    pub key: TopologyKey,
+    state: Mutex<State>,
+    /// Pre-serialized JSON so a message is encoded once for all clients.
+    tx: broadcast::Sender<Arc<str>>,
+    started: Instant,
+    store: Arc<dyn TopologyStore>,
+}
+
+struct State {
+    topology: Topology,
+    /// When the first unsaved change happened.
+    unsaved_since: Option<Instant>,
+}
+
+impl Session {
+    fn new(key: TopologyKey, topology: Topology, store: Arc<dyn TopologyStore>) -> Arc<Self> {
+        let (tx, _) = broadcast::channel(4096);
+        Arc::new(Session {
+            key,
+            state: Mutex::new(State { topology, unsaved_since: None }),
+            tx,
+            started: Instant::now(),
+            store,
+        })
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<str>> {
+        self.tx.subscribe()
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        // A panic while holding the lock would be a bug in the engine; keep
+        // serving the last good state instead of poisoning every client.
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn snapshot(&self) -> ServerMsg {
+        ServerMsg::Snapshot { topology: self.lock().topology.view() }
+    }
+
+    /// Applies one client message. Returns replies meant only for that
+    /// client; everything else is broadcast.
+    pub fn handle(&self, msg: ClientMsg) -> Vec<ServerMsg> {
+        let mut state = self.lock();
+        state.topology.advance_to(self.now_ms());
+        let mut replies = Vec::new();
+        let mut changed = true;
+
+        let topo = &mut state.topology;
+        match msg {
+            ClientMsg::AddDevice { kind: DeviceKind::Router, x, y } => {
+                topo.add_router(x, y);
+            }
+            ClientMsg::MoveDevice { id, x, y } => topo.move_device(id, x, y),
+            ClientMsg::DeleteDevice { id } => topo.delete_device(id),
+            ClientMsg::Connect { a, b, cable } => {
+                if let Err(message) = topo.connect(a, b, cable) {
+                    replies.push(ServerMsg::Error { message });
+                    changed = false;
+                }
+            }
+            ClientMsg::DeleteLink { id } => topo.delete_link(id),
+            ClientMsg::ConsoleOpen { device } => {
+                changed = false;
+                if let Some((text, prompt, busy)) = topo.console_snapshot(device) {
+                    replies.push(ServerMsg::ConsoleSnapshot { device, text, prompt, busy });
+                }
+            }
+            ClientMsg::ConsoleInput { device, line } => {
+                if let Some(line) = topo.console_input(device, &line) {
+                    replies.push(ServerMsg::Completion { device, line });
+                }
+            }
+            ClientMsg::ConsoleComplete { device, line } => {
+                changed = false;
+                if let Some(line) = topo.console_complete(device, &line) {
+                    replies.push(ServerMsg::Completion { device, line });
+                }
+            }
+            ClientMsg::Save => {
+                changed = false;
+                match self.store.save(&self.key, &state.topology) {
+                    Ok(()) => {
+                        state.unsaved_since = None;
+                        replies.push(ServerMsg::Saved);
+                    }
+                    Err(e) => replies.push(ServerMsg::Error { message: format!("저장 실패: {e}") }),
+                }
+            }
+        }
+
+        if changed && state.unsaved_since.is_none() {
+            state.unsaved_since = Some(Instant::now());
+        }
+        self.flush(&mut state);
+        replies
+    }
+
+    /// Advances the clock and broadcasts the results; also autosaves.
+    fn tick(&self) {
+        let mut state = self.lock();
+        state.topology.advance_to(self.now_ms());
+        self.flush(&mut state);
+
+        if state.unsaved_since.is_some_and(|t| t.elapsed() >= AUTOSAVE_AFTER) {
+            match self.store.save(&self.key, &state.topology) {
+                Ok(()) => {
+                    state.unsaved_since = None;
+                    self.broadcast(&ServerMsg::Saved);
+                }
+                Err(e) => tracing::warn!("autosave of {:?} failed: {e}", self.key),
+            }
+        }
+    }
+
+    fn flush(&self, state: &mut State) {
+        for event in state.topology.drain_events() {
+            let msg = match event {
+                SimEvent::Console { device, text } => ServerMsg::Console { device, text },
+                SimEvent::ConsoleState { device, prompt, busy } => ServerMsg::ConsoleState { device, prompt, busy },
+                SimEvent::Packet(p) => ServerMsg::Packet(p),
+            };
+            self.broadcast(&msg);
+        }
+        if state.topology.take_dirty() {
+            self.broadcast(&ServerMsg::Snapshot { topology: state.topology.view() });
+        }
+    }
+
+    fn broadcast(&self, msg: &ServerMsg) {
+        if self.tx.receiver_count() == 0 {
+            return;
+        }
+        match serde_json::to_string(msg) {
+            Ok(json) => {
+                let _ = self.tx.send(json.into());
+            }
+            Err(e) => tracing::error!("cannot encode message: {e}"),
+        }
+    }
+}
+
+/// All topologies currently loaded in memory.
+pub struct Sessions {
+    store: Arc<dyn TopologyStore>,
+    open: Mutex<HashMap<TopologyKey, Arc<Session>>>,
+}
+
+impl Sessions {
+    pub fn new(store: Arc<dyn TopologyStore>) -> Self {
+        Sessions { store, open: Mutex::new(HashMap::new()) }
+    }
+
+    pub fn store(&self) -> &Arc<dyn TopologyStore> {
+        &self.store
+    }
+
+    /// Returns the running session, loading or creating the topology first.
+    pub fn get_or_open(&self, key: TopologyKey) -> std::io::Result<Arc<Session>> {
+        let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(s) = open.get(&key) {
+            return Ok(s.clone());
+        }
+        let topology = match self.store.load(&key)? {
+            Some(t) => t,
+            None => Topology::new(key.topology.to_string()),
+        };
+        let session = Session::new(key.clone(), topology, self.store.clone());
+        spawn_clock(Arc::downgrade(&session));
+        open.insert(key, session.clone());
+        Ok(session)
+    }
+}
+
+/// Drives a session's clock until the session is dropped.
+fn spawn_clock(session: std::sync::Weak<Session>) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(TICK);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let Some(s) = session.upgrade() else { break };
+            s.tick();
+        }
+    });
+}

@@ -7,6 +7,7 @@ import { deviceSelection, selectedDevices, useEditor } from '../store/editor';
 import { snap, useSettings } from '../store/settings';
 import { Icon } from './Icon';
 import { InterfaceMenu } from './InterfaceMenu';
+import { NoteLayer, newNoteSize } from './NoteLayer';
 import { PacketLayer } from './PacketLayer';
 
 const DRAG_THRESHOLD = 3;
@@ -107,6 +108,7 @@ export function Canvas() {
 
   const devices = topology?.devices ?? [];
   const links = topology?.links ?? [];
+  const notes = topology?.notes ?? [];
   const offsets = linkOffsets(links);
 
   const position = (d: DeviceView): Point => {
@@ -130,6 +132,7 @@ export function Canvas() {
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selection) {
         const ids = selectedDevices(s.selection);
         if (s.selection.kind === 'link') s.edit({ type: 'delete_link', id: s.selection.id });
+        else if (s.selection.kind === 'note') s.edit({ type: 'delete_note', id: s.selection.id });
         else if (ids.length === 1) s.edit({ type: 'delete_device', id: ids[0] });
         else s.edit({ type: 'delete_devices', ids });
         s.select(null);
@@ -195,7 +198,7 @@ export function Canvas() {
       setMarquee({ from: p, to: p });
       return;
     }
-    if (e.button === 1 || (e.button === 0 && onBackground && tool.kind !== 'place')) {
+    if (e.button === 1 || (e.button === 0 && onBackground && tool.kind !== 'place' && tool.kind !== 'note')) {
       e.preventDefault(); // no text selection or middle-button autoscroll while panning
       setPan({ start: { x: e.clientX, y: e.clientY }, from: view, moved: false });
     }
@@ -207,7 +210,12 @@ export function Canvas() {
       return;
     }
     setMenu(null);
-    if (tool.kind === 'place') {
+    if (tool.kind === 'note') {
+      const p = snapped(toSvg(e));
+      useEditor.setState({ editNoteAfter: Math.max(0, ...notes.map((n) => n.id)) });
+      edit({ type: 'add_note', x: p.x, y: p.y, ...newNoteSize(), text: '' });
+      setTool({ kind: 'select' });
+    } else if (tool.kind === 'place') {
       const p = snapped(toSvg(e));
       edit({ type: 'add_device', kind: tool.device, x: p.x, y: p.y });
       if (!e.ctrlKey) setTool({ kind: 'select' }); // hold Ctrl to place several
@@ -410,6 +418,7 @@ export function Canvas() {
 
         {/* Everything below pans and zooms together. */}
         <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+          <NoteLayer notes={notes} toWorld={toSvg} />
           <g>
             {links.map((l) => {
               const pa = positions.get(l.a.device);
@@ -591,6 +600,8 @@ function ToolButton(props: { icon: string; label: string; active: boolean; toggl
 
 function hintFor(tool: ReturnType<typeof useEditor.getState>['tool'], devices: DeviceView[]): string {
   switch (tool.kind) {
+    case 'note':
+      return '캔버스를 클릭해 텍스트 메모를 놓으세요. 바로 글을 쓸 수 있어요. (Esc: 취소)';
     case 'place':
       return `캔버스를 클릭해 ${DEVICE_INFO[tool.device].label}를 놓으세요. Ctrl을 누르고 클릭하면 여러 대를 놓을 수 있어요. (Esc: 취소)`;
     case 'cable': {

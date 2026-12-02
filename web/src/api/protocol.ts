@@ -67,10 +67,23 @@ export interface LinkView {
   b: LinkEndView;
 }
 
+export type NoteId = number;
+
+/** A text note on the canvas; `x`, `y` is its top-left corner. */
+export interface NoteView {
+  id: NoteId;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  text: string;
+}
+
 export interface TopologyView {
   name: string;
   devices: DeviceView[];
   links: LinkView[];
+  notes: NoteView[];
 }
 
 export interface PacketLayer {
@@ -121,6 +134,12 @@ export type ClientMsg =
   | { type: 'move_devices'; moves: { id: DeviceId; x: number; y: number }[] }
   | { type: 'resize_device'; id: DeviceId; size: number }
   | { type: 'delete_device'; id: DeviceId }
+  | { type: 'add_note'; x: number; y: number; w: number; h: number; text: string }
+  | { type: 'note_text'; id: NoteId; text: string }
+  | { type: 'note_frame'; id: NoteId; x: number; y: number; w: number; h: number }
+  | { type: 'delete_note'; id: NoteId }
+  /** Packet capture on or off for this tab; off means no packet events. */
+  | { type: 'capture'; on: boolean }
   /** A multi-selection deleted together: one undo step. */
   | { type: 'delete_devices'; ids: DeviceId[] }
   | { type: 'connect'; a: Endpoint; b: Endpoint; cable: CableChoice }

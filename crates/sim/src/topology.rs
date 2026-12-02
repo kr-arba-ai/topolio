@@ -153,22 +153,38 @@ pub struct Topology {
     pub name: String,
     pub(crate) devices: BTreeMap<DeviceId, Device>,
     pub(crate) links: BTreeMap<LinkId, Link>,
+    /// Text notes on the canvas (see `note.rs`).
+    #[serde(default)]
+    pub(crate) notes: BTreeMap<crate::note::NoteId, crate::note::Note>,
     next_device_id: DeviceId,
     next_link_id: LinkId,
     next_mac: u64,
+    #[serde(default = "first_id")]
+    pub(crate) next_note_id: crate::note::NoteId,
     #[serde(skip)]
     rt: Runtime,
 }
 
+fn first_id() -> crate::note::NoteId {
+    1
+}
+
 impl Topology {
+    /// Something the clients see changed; a new snapshot goes out.
+    pub(crate) fn mark_dirty(&mut self) {
+        self.rt.dirty = true;
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
         Topology {
             name: name.into(),
             devices: BTreeMap::new(),
             links: BTreeMap::new(),
+            notes: BTreeMap::new(),
             next_device_id: 1,
             next_link_id: 1,
             next_mac: 0,
+            next_note_id: 1,
             rt: Runtime::default(),
         }
     }
@@ -1024,6 +1040,28 @@ mod tests {
     }
 
     #[test]
+    fn vlan_basics_lab_same_vlan_pings_across_the_trunk_other_vlan_does_not() {
+        let mut t = crate::lab::vlan_basics_lab();
+        run_for(&mut t, 3_000);
+        let id = |name: &str| t.view().devices.iter().find(|d| d.name == name).unwrap().id;
+        let (pc10_1, pc20_2) = (id("PC10-1"), id("PC20-2"));
+
+        t.console_input(pc10_1, "ping 192.168.1.12");
+        run_for(&mut t, 20_000);
+        assert!(log(&t, pc10_1).contains("Received = 4, Lost = 0 (0% loss)"), "{}", log(&t, pc10_1));
+
+        t.console_input(pc10_1, "ping 192.168.1.21");
+        run_for(&mut t, 40_000);
+        assert!(log(&t, pc10_1).contains("Lost = 4 (100% loss)"), "{}", log(&t, pc10_1));
+
+        // VLAN 20 works the same way on its own.
+        t.console_input(pc20_2, "ping 192.168.1.21");
+        run_for(&mut t, 20_000);
+        assert!(log(&t, pc20_2).contains("Received = 4, Lost = 0 (0% loss)"), "{}", log(&t, pc20_2));
+        assert_eq!(t.view().notes.len(), 1, "the lab carries its test steps");
+    }
+
+    #[test]
     fn dhcp_without_a_server_fails_and_static_ip_still_works() {
         let mut t = Topology::new("test");
         let s = t.add_device(DeviceKind::Switch, 0.0, 0.0);
@@ -1152,6 +1190,35 @@ mod tests {
         assert_eq!(t.devices[&pc1].size, NODE_SIZE_MAX);
         assert!(history.undo(&mut t));
         assert_eq!(t.devices[&pc1].size, NODE_SIZE_DEFAULT);
+    }
+
+    #[test]
+    fn notes_are_saved_and_undone() {
+        use crate::note::NoteFrame;
+        use crate::undo::{Op, UndoHistory};
+        let mut t = Topology::new("notes");
+        let mut history = UndoHistory::default();
+        let id = t.add_note(10.0, 20.0, 200.0, 80.0, "1. PC0 → PC1 ping");
+        history.record(Op::TakeNote { id });
+
+        history.record(t.run_op(Op::NoteText { id, text: "바뀐 글".into() }).unwrap());
+        let frame = NoteFrame { x: 50.0, y: 60.0, w: 5.0, h: 300.0 };
+        history.record(t.run_op(Op::NoteFrame { id, frame }).unwrap());
+        assert_eq!(t.view().notes[0].w, crate::note::NOTE_MIN_SIZE, "size is clamped");
+
+        let saved: Topology = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(saved.view().notes, t.view().notes);
+
+        assert!(history.undo(&mut t));
+        assert_eq!((t.view().notes[0].x, t.view().notes[0].w), (10.0, 200.0));
+        assert!(history.undo(&mut t));
+        assert_eq!(t.view().notes[0].text, "1. PC0 → PC1 ping");
+        history.record(t.run_op(Op::TakeNote { id }).unwrap());
+        assert!(t.view().notes.is_empty());
+        assert!(history.undo(&mut t));
+        assert_eq!(t.view().notes[0].id, id);
+        // A new note after the restore does not reuse the id.
+        assert_ne!(t.add_note(0.0, 0.0, 100.0, 100.0, ""), id);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::domain::TopologyKey;
 use crate::protocol::{ClientMsg, ServerMsg};
 use crate::store::TopologyStore;
 use netsim_sim::undo::{Op, UndoHistory};
-use netsim_sim::{SimEvent, Topology};
+use netsim_sim::{NoteFrame, SimEvent, Topology};
 use std::net::Ipv4Addr;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,15 +22,25 @@ const AUTOSAVE_AFTER: Duration = Duration::from_secs(5);
 /// wait lets a page reload reconnect without restarting the simulation.
 const UNLOAD_AFTER: Duration = Duration::from_secs(30);
 
+/// A message for every connected tab, encoded once for all of them.
+#[derive(Clone)]
+pub struct Update {
+    pub json: Arc<str>,
+    /// Packet events only go to tabs with packet capture on.
+    pub packet: bool,
+}
+
 pub struct Session {
     pub key: TopologyKey,
     state: Mutex<State>,
-    /// Pre-serialized JSON so a message is encoded once for all clients.
-    tx: broadcast::Sender<Arc<str>>,
+    tx: broadcast::Sender<Update>,
     started: Instant,
     store: Arc<dyn TopologyStore>,
     /// Browser tabs connected right now.
     clients: AtomicUsize,
+    /// Tabs with packet capture on. With none, packet events are not even
+    /// encoded: the simulation runs, but nothing about packets is kept.
+    capturing: AtomicUsize,
 }
 
 struct State {
@@ -51,11 +61,21 @@ impl Session {
             started: Instant::now(),
             store,
             clients: AtomicUsize::new(0),
+            capturing: AtomicUsize::new(0),
         })
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<Arc<str>> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Update> {
         self.tx.subscribe()
+    }
+
+    /// A tab turned packet capture on or off.
+    pub fn set_capturing(&self, on: bool) {
+        if on {
+            self.capturing.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.capturing.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     fn now_ms(&self) -> u64 {
@@ -125,6 +145,27 @@ impl Session {
                     history.record(reverse);
                 }
             }
+            ClientMsg::AddNote { x, y, w, h, text } => {
+                let id = topo.add_note(x, y, w, h, &text);
+                history.record(Op::TakeNote { id });
+            }
+            ClientMsg::NoteText { id, text } => {
+                if let Some(reverse) = topo.run_op(Op::NoteText { id, text }) {
+                    history.record(reverse);
+                }
+            }
+            ClientMsg::NoteFrame { id, x, y, w, h } => {
+                if let Some(reverse) = topo.run_op(Op::NoteFrame { id, frame: NoteFrame { x, y, w, h } }) {
+                    history.record(reverse);
+                }
+            }
+            ClientMsg::DeleteNote { id } => {
+                if let Some(reverse) = topo.run_op(Op::TakeNote { id }) {
+                    history.record(reverse);
+                }
+            }
+            // Per tab; handled by the connection loop in main.rs.
+            ClientMsg::Capture { .. } => changed = false,
             ClientMsg::Undo => changed = history.undo(topo),
             ClientMsg::Redo => changed = history.redo(topo),
             ClientMsg::ConsoleOpen { device } => {
@@ -224,6 +265,7 @@ impl Session {
                 SimEvent::Console { device, text } => ServerMsg::Console { device, text },
                 SimEvent::ConsoleClear { device } => ServerMsg::ConsoleClear { device },
                 SimEvent::ConsoleState { device, prompt, busy } => ServerMsg::ConsoleState { device, prompt, busy },
+                SimEvent::Packet(_) if self.capturing.load(Ordering::SeqCst) == 0 => continue,
                 SimEvent::Packet(p) => ServerMsg::Packet(p),
             };
             self.broadcast(&msg);
@@ -239,7 +281,8 @@ impl Session {
         }
         match serde_json::to_string(msg) {
             Ok(json) => {
-                let _ = self.tx.send(json.into());
+                let packet = matches!(msg, ServerMsg::Packet(_));
+                let _ = self.tx.send(Update { json: json.into(), packet });
             }
             Err(e) => tracing::error!("cannot encode message: {e}"),
         }

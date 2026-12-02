@@ -2,7 +2,7 @@
 //! The TypeScript mirror lives in `web/src/api/protocol.ts`.
 
 use crate::domain::User;
-use netsim_sim::{CableChoice, DeviceId, DeviceKind, Endpoint, LinkId, PacketEvent, TopologyView};
+use netsim_sim::{CableChoice, DeviceId, DeviceKind, Endpoint, LinkId, NoteId, PacketEvent, TopologyView};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -29,6 +29,14 @@ pub enum ClientMsg {
     SetPcIp { device: DeviceId, ip: String, mask: String, gateway: String },
     /// Switch a PC to DHCP and ask for an address.
     UsePcDhcp { device: DeviceId },
+    /// A text note on the canvas: add, edit its text, move/resize, delete.
+    AddNote { x: f64, y: f64, w: f64, h: f64, text: String },
+    NoteText { id: NoteId, text: String },
+    NoteFrame { id: NoteId, x: f64, y: f64, w: f64, h: f64 },
+    DeleteNote { id: NoteId },
+    /// Packet capture on or off for this tab. Off (the default until the
+    /// tab says otherwise) means no packet events are sent to it.
+    Capture { on: bool },
     /// Ctrl+Z / Ctrl+Y: canvas edits (devices, positions, cables).
     Undo,
     Redo,

@@ -160,6 +160,86 @@ pub fn rstp_lab() -> Topology {
     t
 }
 
+/// VLAN basics without a router: two switches joined by a trunk, two PCs
+/// in VLAN 10 and two in VLAN 20, all in the same IP subnet.
+///
+/// ```text
+///          SW1 Gi0/1 ===== trunk ===== Gi0/1 SW2
+///     Fa0/1 |    | Fa0/2           Fa0/1 |    | Fa0/2
+///      PC10-1   PC20-1              PC10-2   PC20-2
+///      (.11)    (.21)               (.12)    (.22)      192.168.1.0/24
+/// ```
+///
+/// PCs in the same VLAN reach each other, even across the trunk. A PC in
+/// the other VLAN cannot be reached although its address is in the same
+/// subnet: each VLAN is its own broadcast domain, so the ARP request never
+/// arrives. Only a router (or layer 3 switch) could connect the VLANs, and
+/// then each VLAN would get its own subnet.
+pub fn vlan_basics_lab() -> Topology {
+    let mut t = Topology::new("VLAN 기본 실습");
+    let sw1 = t.add_device(DeviceKind::Switch, 312.0, 216.0);
+    let sw2 = t.add_device(DeviceKind::Switch, 648.0, 216.0);
+    let pcs = [
+        ("PC10-1", 216.0, sw1, 0, "192.168.1.11"),
+        ("PC20-1", 408.0, sw1, 1, "192.168.1.21"),
+        ("PC10-2", 552.0, sw2, 0, "192.168.1.12"),
+        ("PC20-2", 744.0, sw2, 1, "192.168.1.22"),
+    ];
+
+    for (sw, name) in [(sw1, "SW1"), (sw2, "SW2")] {
+        t.rename_device(sw, name);
+        let hostname = format!("hostname {name}");
+        type_lines(
+            &mut t,
+            sw,
+            &[
+                "enable",
+                "configure terminal",
+                &hostname,
+                "spanning-tree mode rapid-pvst",
+                "vlan 10",
+                "name VLAN10",
+                "vlan 20",
+                "name VLAN20",
+                "interface FastEthernet0/1",
+                "switchport mode access",
+                "switchport access vlan 10",
+                "interface FastEthernet0/2",
+                "switchport mode access",
+                "switchport access vlan 20",
+                "interface GigabitEthernet0/1",
+                "switchport mode trunk",
+                "end",
+                "write memory",
+            ],
+        );
+    }
+
+    let ep = |device, iface| Endpoint { device, iface };
+    t.connect(ep(sw1, SWITCH_GI0_1), ep(sw2, SWITCH_GI0_1), CableChoice::Auto).expect("trunk cable");
+    for (name, x, sw, port, ip) in pcs {
+        let pc = t.add_device(DeviceKind::Pc, x, 408.0);
+        t.rename_device(pc, name);
+        t.set_pc_ip(pc, ip.parse().ok(), "255.255.255.0".parse().ok(), None).expect("pc address");
+        t.connect(ep(pc, 0), ep(sw, port), CableChoice::Auto).expect("access cable");
+    }
+
+    let steps = [
+        "VLAN 기본 실습 (라우터 없음, 모든 PC가 192.168.1.0/24)",
+        "",
+        "1. PC10-1을 더블클릭 → 명령 프롬프트에서 ping 192.168.1.12 (PC10-2)",
+        "    → 성공: 같은 VLAN 10끼리는 트렁크를 건너서도 통신돼요.",
+        "2. 같은 창에서 ping 192.168.1.21 (PC20-1)",
+        "    → 실패: 주소는 같은 대역이지만 VLAN이 달라 ARP 요청이 닿지 않아요.",
+        "3. 패킷 캡처를 켜고 다시 해 보면 ARP가 VLAN 10 포트로만 퍼지는 게 보여요.",
+        "4. SW1 CLI에서 show vlan brief, show interfaces trunk로 설정을 확인해 보세요.",
+        "",
+        "VLAN끼리 통신하려면 라우터(또는 L3 스위치)가 필요해요.",
+    ];
+    t.add_note(72.0, 504.0, 816.0, 240.0, &steps.join("\n"));
+    t
+}
+
 fn type_lines(t: &mut Topology, device: DeviceId, lines: &[&str]) {
     for line in lines {
         t.console_input(device, line);

@@ -33,12 +33,12 @@ export function EditorPage() {
     if (access !== 'ok') return;
     const { receive, setStatus } = useEditor.getState();
     const conn = new Connection(topologySocketUrl(workspace, topology), receive, setStatus);
+    useEditor.getState().clearEvents();
     useEditor.setState({
       send: (msg) => {
         if (!conn.send(msg)) useEditor.getState().showToast('서버에 연결되어 있지 않습니다.');
       },
       topology: null,
-      events: [],
       consoles: {},
       windows: [],
     });

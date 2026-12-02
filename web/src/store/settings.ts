@@ -10,6 +10,9 @@ export interface Settings {
   showGrid: boolean;
   gridSize: number;
   showPortLabels: boolean;
+  /** Record packet events (the list on the right). Off: the server sends none. */
+  capture: boolean;
+  /** Packets travelling along cables (needs capture). */
   animate: boolean;
   /** Show each device's resize handle (bottom-right corner). */
   showResizeHandles: boolean;
@@ -22,6 +25,7 @@ const DEFAULTS: Settings = {
   showGrid: false,
   gridSize: 24,
   showPortLabels: true,
+  capture: false,
   animate: true,
   showResizeHandles: false,
 };
@@ -45,8 +49,8 @@ interface SettingsState extends Settings {
 
 export const useSettings = create<SettingsState>()((set, get) => {
   const persist = () => {
-    const { snapToGrid, showGrid, gridSize, showPortLabels, animate, showResizeHandles } = get();
-    const saved: Settings = { snapToGrid, showGrid, gridSize, showPortLabels, animate, showResizeHandles };
+    const { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, showResizeHandles } = get();
+    const saved: Settings = { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, showResizeHandles };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
     } catch {

@@ -1,5 +1,5 @@
-//! Undo and redo of canvas edits: adding, moving, resizing and deleting devices,
-//! plugging and unplugging cables.
+//! Undo and redo of canvas edits: adding, moving, resizing and deleting devices
+//! and text notes, plugging and unplugging cables.
 //!
 //! Device configuration (CLI commands, PC IP settings) is not undone, the
 //! same as in other network simulators; a device that is deleted and
@@ -9,6 +9,7 @@
 //! returns the operation that reverses *it*, which goes on the other stack.
 
 use crate::topology::{Link, Topology};
+use crate::note::{Note, NoteFrame, NoteId};
 use crate::{DeviceId, LinkId};
 
 /// How many edits can be undone.
@@ -22,6 +23,10 @@ pub enum Op {
     TakeDevice { id: DeviceId },
     Move { id: DeviceId, x: f64, y: f64 },
     Resize { id: DeviceId, size: f64 },
+    PutNote { note: Note },
+    TakeNote { id: NoteId },
+    NoteText { id: NoteId, text: String },
+    NoteFrame { id: NoteId, frame: NoteFrame },
     PutLink { link: Link },
     TakeLink { id: LinkId },
     /// Several edits made at once (moving or deleting a multi-selection),
@@ -45,6 +50,10 @@ impl Topology {
                 self.move_device(id, x, y);
                 Some(Op::Move { id, x: old_x, y: old_y })
             }
+            Op::PutNote { note } => self.put_note(note).map(|id| Op::TakeNote { id }),
+            Op::TakeNote { id } => self.take_note(id).map(|note| Op::PutNote { note }),
+            Op::NoteText { id, text } => self.set_note_text(id, &text).map(|old| Op::NoteText { id, text: old }),
+            Op::NoteFrame { id, frame } => self.set_note_frame(id, frame).map(|old| Op::NoteFrame { id, frame: old }),
             Op::Resize { id, size } => self.resize_device(id, size).map(|old| Op::Resize { id, size: old }),
             Op::PutLink { link } => {
                 let id = link.id;

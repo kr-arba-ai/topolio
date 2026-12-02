@@ -383,21 +383,39 @@ async fn open_topology(
 }
 
 /// Relays between one browser tab and its session.
+/// Sends one message; false once the connection is gone.
+async fn send(sink: &mut (impl SinkExt<Message> + Unpin), msg: &ServerMsg) -> bool {
+    match serde_json::to_string(msg) {
+        Ok(json) => sink.send(Message::Text(json.into())).await.is_ok(),
+        Err(_) => true,
+    }
+}
+
 async fn client_loop(socket: WebSocket, session: Arc<Session>, hello: ServerMsg) {
     let (mut sink, mut stream) = socket.split();
     let mut updates = session.subscribe();
-
-    async fn send(sink: &mut (impl SinkExt<Message> + Unpin), msg: &ServerMsg) -> bool {
-        match serde_json::to_string(msg) {
-            Ok(json) => sink.send(Message::Text(json.into())).await.is_ok(),
-            Err(_) => true,
-        }
-    }
 
     if !send(&mut sink, &hello).await || !send(&mut sink, &session.snapshot()).await {
         return;
     }
 
+    // Packet capture is per tab and starts off until the tab asks for it.
+    let mut capture = false;
+    relay_messages(&mut sink, &mut stream, &mut updates, &session, &mut capture).await;
+    if capture {
+        session.set_capturing(false);
+    }
+}
+
+/// Passes the tab's requests to the session and the session's updates to the
+/// tab until either side goes away.
+async fn relay_messages(
+    sink: &mut (impl SinkExt<Message> + Unpin),
+    stream: &mut (impl StreamExt<Item = Result<Message, axum::Error>> + Unpin),
+    updates: &mut tokio::sync::broadcast::Receiver<session::Update>,
+    session: &Session,
+    capture: &mut bool,
+) {
     loop {
         tokio::select! {
             incoming = stream.next() => {
@@ -407,24 +425,34 @@ async fn client_loop(socket: WebSocket, session: Arc<Session>, hello: ServerMsg)
                     Some(Ok(_)) => continue,
                 };
                 let replies = match serde_json::from_str::<ClientMsg>(&text) {
+                    Ok(ClientMsg::Capture { on }) => {
+                        if on != *capture {
+                            *capture = on;
+                            session.set_capturing(on);
+                        }
+                        Vec::new()
+                    }
                     Ok(msg) => session.handle(msg),
                     Err(e) => vec![ServerMsg::Error { message: format!("잘못된 요청: {e}") }],
                 };
                 for reply in &replies {
-                    if !send(&mut sink, reply).await {
+                    if !send(sink, reply).await {
                         return;
                     }
                 }
             }
             update = updates.recv() => match update {
-                Ok(json) => {
-                    if sink.send(Message::Text(json.as_ref().into())).await.is_err() {
+                Ok(update) => {
+                    if update.packet && !*capture {
+                        continue;
+                    }
+                    if sink.send(Message::Text(update.json.as_ref().into())).await.is_err() {
                         break;
                     }
                 }
                 // Fell behind: resend the full state instead of the missed updates.
                 Err(RecvError::Lagged(_)) => {
-                    if !send(&mut sink, &session.snapshot()).await {
+                    if !send(sink, &session.snapshot()).await {
                         break;
                     }
                 }

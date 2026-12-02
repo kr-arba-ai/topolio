@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { ConnectionStatus } from '../api/connection';
+import { useSettings } from './settings';
 import type {
   CableChoice,
   ClientMsg,
@@ -7,6 +8,7 @@ import type {
   DeviceKind,
   Endpoint,
   LinkId,
+  NoteId,
   PacketEvent,
   ServerMsg,
   TopologyView,
@@ -18,6 +20,8 @@ export type Tool =
   | { kind: 'select' }
   | { kind: 'delete' }
   | { kind: 'place'; device: DeviceKind }
+  /** Click the canvas to add a text note. */
+  | { kind: 'note' }
   | { kind: 'cable'; cable: CableChoice; from?: Endpoint };
 
 export type Selection =
@@ -25,6 +29,7 @@ export type Selection =
   /** Two or more devices, picked with a Ctrl+drag box or Ctrl+click. */
   | { kind: 'devices'; ids: DeviceId[] }
   | { kind: 'link'; id: LinkId }
+  | { kind: 'note'; id: NoteId }
   | null;
 
 /** The devices in a selection (empty for a cable). */
@@ -62,6 +67,13 @@ export interface ConsoleWindow {
 
 /** Events kept in the list; older ones are dropped. */
 const MAX_EVENTS = 5000;
+/**
+ * Packets arriving within this many ms are added to the list together, so
+ * a busy network re-renders the list a few times a second, not per packet.
+ */
+const EVENT_BATCH_MS = 100;
+let pendingEvents: PacketEvent[] = [];
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
 const CONSOLE_TEXT_LIMIT = 200_000;
 export const KNOWN_PACKET_KINDS = ['ARP', 'ICMP'];
 
@@ -95,6 +107,8 @@ interface EditorState {
 
   tool: Tool;
   selection: Selection;
+  /** Set when a note is placed: the next note with a higher id opens for typing. */
+  editNoteAfter: NoteId | null;
 
   events: PacketEvent[];
   /** Packet kinds hidden from the list and the animation. */
@@ -120,6 +134,8 @@ interface EditorState {
   toggleKind: (kind: string) => void;
   showAllKinds: () => void;
   clearEvents: () => void;
+  /** Packet capture on/off: off stops the server sending packet events. */
+  setCapture: (on: boolean) => void;
   selectEvent: (id: number | null) => void;
   openConsole: (device: DeviceId) => void;
   closeConsole: (device: DeviceId) => void;
@@ -145,6 +161,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
 
   tool: { kind: 'select' },
   selection: null,
+  editNoteAfter: null,
 
   events: [],
   hiddenKinds: savedPref<string[]>('netsim.hiddenKinds', []),
@@ -162,18 +179,24 @@ export const useEditor = create<EditorState>()((set, get) => ({
         set({ user: msg.user, workspace: msg.workspace, workspaceName: msg.workspace_name, topologyId: msg.topology });
         // Re-attach console windows that were open before a reconnect.
         for (const w of get().windows) get().send({ type: 'console_open', device: w.device });
+        get().send({ type: 'capture', on: useSettings.getState().capture });
         break;
       case 'snapshot': {
         const ids = new Set(msg.topology.devices.map((d) => d.id));
         const linkIds = new Set(msg.topology.links.map((l) => l.id));
         const { selection, windows } = get();
         // Drop devices or cables that no longer exist from the selection.
+        const noteIds = new Set(msg.topology.notes.map((n) => n.id));
         const kept =
           selection?.kind === 'link'
             ? linkIds.has(selection.id)
               ? selection
               : null
-            : deviceSelection(selectedDevices(selection).filter((id) => ids.has(id)));
+            : selection?.kind === 'note'
+              ? noteIds.has(selection.id)
+                ? selection
+                : null
+              : deviceSelection(selectedDevices(selection).filter((id) => ids.has(id)));
         set({
           topology: msg.topology,
           canUndo: msg.can_undo,
@@ -199,10 +222,16 @@ export const useEditor = create<EditorState>()((set, get) => ({
         updateConsole(msg.device, (c) => ({ ...c, refill: { line: msg.line, nonce: ++refillNonce } }));
         break;
       case 'packet': {
+        if (!useSettings.getState().capture) break; // still in flight when capture was turned off
         const { type: _type, ...event } = msg;
-        const events = [...get().events, event];
-        if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
-        set({ events });
+        pendingEvents.push(event);
+        flushTimer ??= setTimeout(() => {
+          flushTimer = null;
+          const events = get().events.concat(pendingEvents);
+          pendingEvents = [];
+          if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
+          set({ events });
+        }, EVENT_BATCH_MS);
         break;
       }
       case 'saved':
@@ -262,7 +291,15 @@ export const useEditor = create<EditorState>()((set, get) => ({
     set({ hiddenKinds: [] });
   },
 
-  clearEvents: () => set({ events: [], selectedEventId: null }),
+  clearEvents: () => {
+    pendingEvents = [];
+    set({ events: [], selectedEventId: null });
+  },
+
+  setCapture: (on) => {
+    useSettings.getState().update({ capture: on });
+    get().send({ type: 'capture', on });
+  },
   selectEvent: (selectedEventId) => set({ selectedEventId }),
 
   openConsole: (device) => {

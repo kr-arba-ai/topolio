@@ -13,6 +13,7 @@ pub struct TopologyView {
     pub name: String,
     pub devices: Vec<DeviceView>,
     pub links: Vec<LinkView>,
+    pub notes: Vec<crate::note::Note>,
 }
 
 #[derive(Serialize)]
@@ -150,7 +151,7 @@ impl Topology {
             })
             .collect();
 
-        TopologyView { name: self.name.clone(), devices, links }
+        TopologyView { name: self.name.clone(), devices, links, notes: self.notes().cloned().collect() }
     }
 }
 

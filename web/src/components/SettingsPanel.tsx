@@ -94,6 +94,7 @@ function SettingsPanel() {
 
       <ToggleRow
         id="animate"
+        hint="패킷 캡처가 켜져 있을 때 케이블 위로 패킷이 움직여요."
         label="패킷 애니메이션"
         checked={s.animate}
         onChange={(v) => s.update({ animate: v })}

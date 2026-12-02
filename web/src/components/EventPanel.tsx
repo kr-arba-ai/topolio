@@ -1,8 +1,13 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatTime, kindColor } from '../lib/packets';
 import { KNOWN_PACKET_KINDS, useEditor } from '../store/editor';
 import { useSettings } from '../store/settings';
 import { Icon } from './Icon';
+
+/** Height of one row of the list in px (fixed in app.css). */
+const ROW_HEIGHT = 28;
+/** Extra rows drawn above and below the visible ones. */
+const OVERSCAN = 10;
 
 /**
  * Packet event list. Events accumulate in the browser only; the server
@@ -11,11 +16,10 @@ import { Icon } from './Icon';
 export function EventPanel() {
   const events = useEditor((s) => s.events);
   const hiddenKinds = useEditor((s) => s.hiddenKinds);
-  const animate = useSettings((s) => s.animate);
-  const updateSettings = useSettings((s) => s.update);
+  const capture = useSettings((s) => s.capture);
   const selectedId = useEditor((s) => s.selectedEventId);
   const topology = useEditor((s) => s.topology);
-  const { toggleKind, showAllKinds, clearEvents, selectEvent } = useEditor.getState();
+  const { toggleKind, showAllKinds, clearEvents, selectEvent, setCapture } = useEditor.getState();
 
   const names = useMemo(() => new Map(topology?.devices.map((d) => [d.id, d.name]) ?? []), [topology]);
   const kinds = useMemo(() => {
@@ -29,10 +33,22 @@ export function EventPanel() {
   // Keep the list pinned to the newest event unless the user scrolled up.
   const listRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const [scroll, setScroll] = useState({ top: 0, height: 600 });
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    if (pinned.current) el.scrollTop = el.scrollHeight;
+    setScroll({ top: el.scrollTop, height: el.clientHeight });
+  }, [visible.length]);
   useEffect(() => {
     const el = listRef.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [visible.length]);
+    if (!el) return;
+    const observer = new ResizeObserver(() => setScroll({ top: el.scrollTop, height: el.clientHeight }));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const first = Math.max(0, Math.floor(scroll.top / ROW_HEIGHT) - OVERSCAN);
+  const last = Math.min(visible.length, Math.ceil((scroll.top + scroll.height) / ROW_HEIGHT) + OVERSCAN);
 
   return (
     <aside className="events">
@@ -42,10 +58,10 @@ export function EventPanel() {
           패킷 이벤트
           <span className="count">{visible.length}</span>
         </h2>
-        <label className="switch" title="케이블 위로 패킷이 움직이는 애니메이션">
-          <input type="checkbox" checked={animate} onChange={(e) => updateSettings({ animate: e.target.checked })} />
+        <label className="switch" title="끄면 패킷을 기록하지 않아요 (서버도 패킷을 보내지 않음)">
+          <input type="checkbox" checked={capture} onChange={(e) => setCapture(e.target.checked)} />
           <span className="track" />
-          애니메이션
+          패킷 캡처
         </label>
         <button className="icon-btn" title="목록 지우기" onClick={clearEvents}>
           <Icon name="delete_sweep" />
@@ -75,6 +91,7 @@ export function EventPanel() {
         onScroll={(e) => {
           const el = e.currentTarget;
           pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          setScroll({ top: el.scrollTop, height: el.clientHeight });
         }}
       >
         <table>
@@ -88,7 +105,9 @@ export function EventPanel() {
             </tr>
           </thead>
           <tbody>
-            {visible.map((e) => (
+            {/* Only the rows in view are drawn; spacers stand in for the rest. */}
+            {first > 0 && <tr className="spacer" style={{ height: first * ROW_HEIGHT }} />}
+            {visible.slice(first, last).map((e) => (
               <tr
                 key={e.id}
                 className={e.id === selectedId ? 'selected' : ''}
@@ -107,9 +126,14 @@ export function EventPanel() {
                 </td>
               </tr>
             ))}
+            {last < visible.length && <tr className="spacer" style={{ height: (visible.length - last) * ROW_HEIGHT }} />}
           </tbody>
         </table>
-        {visible.length === 0 && <p className="events-empty">장치끼리 ping을 보내면 여기에 패킷이 쌓여요.</p>}
+        {visible.length === 0 && (
+          <p className="events-empty">
+            {capture ? '장치끼리 ping을 보내면 여기에 패킷이 쌓여요.' : '패킷 캡처가 꺼져 있어요. 켜면 이때부터 패킷이 쌓여요.'}
+          </p>
+        )}
       </div>
 
       {selected && (

@@ -43,6 +43,22 @@ export function Palette() {
       <div className="palette-divider" />
 
       <div className="palette-group">
+        <div className="palette-title">메모</div>
+        <div className="palette-items">
+          <button
+            className={`palette-item ${tool.kind === 'note' ? 'active' : ''}`}
+            onClick={() => setTool({ kind: 'note' })}
+            title="캔버스에 글을 쓸 수 있는 텍스트 메모"
+          >
+            <Icon name="sticky_note_2" size={30} />
+            <span>텍스트</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="palette-divider" />
+
+      <div className="palette-group">
         <div className="palette-title">연결</div>
         <div className="palette-items">
           {CABLES.map((c) => (

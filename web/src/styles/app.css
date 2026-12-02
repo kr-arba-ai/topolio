@@ -201,6 +201,7 @@ button {
 }
 
 .tool-place .canvas,
+.tool-note .canvas,
 .tool-cable .canvas {
   cursor: crosshair;
 }
@@ -1139,4 +1140,87 @@ button {
 .node-resize:hover,
 .node.resizing .node-resize {
   fill: var(--accent);
+}
+
+/* Fixed row height: the event list only draws the rows in view. */
+.event-list tbody tr {
+  height: 28px;
+}
+
+.event-list tbody tr.spacer {
+  cursor: default;
+}
+
+.event-list tbody tr.spacer:hover {
+  background: none;
+}
+
+/* ----- text notes on the canvas ----- */
+
+.note-box {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 10px 12px;
+  border: 1px solid #ecd98a;
+  border-radius: 10px;
+  background: #fff9dc;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  overflow: hidden;
+  cursor: move;
+}
+
+.note.selected .note-box {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.tool-delete .note-box {
+  cursor: not-allowed;
+}
+
+.note-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: none;
+}
+
+.note-empty {
+  color: var(--muted);
+}
+
+.note-box textarea {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: text;
+}
+
+.note-box {
+  position: relative;
+}
+
+.note-resize {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--accent);
+  border-radius: 3px;
+  background: var(--surface);
+  cursor: nwse-resize;
+}
+
+.note-resize:hover {
+  background: var(--accent);
 }

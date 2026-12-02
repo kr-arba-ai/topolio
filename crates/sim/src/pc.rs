@@ -1,9 +1,10 @@
 //! A PC: one network port, an IP configuration and a command prompt with
 //! `ping`, `tracert`, `ipconfig` and `arp`.
 //!
-//! Unlike a router, a PC holds packets while it resolves the next hop's MAC
-//! address (as real hosts do), so its first ping does not time out.
-//! Applications such as a web browser will plug in next to `Job`.
+//! The address is either static or obtained by DHCP (Discover, Offer,
+//! Request, Ack). Unlike a router, a PC holds packets while it resolves the
+//! next hop's MAC address (as real hosts do), so its first ping does not
+//! time out. Applications such as a web browser will plug in next to `Job`.
 
 use crate::addr::{self, MacAddr};
 use crate::device::{remember, Action, ConsoleOutcome, Timer};
@@ -28,6 +29,10 @@ const HOST_TTL: u8 = 128;
 /// Packets held while waiting for ARP replies.
 const PENDING_LIMIT: usize = 16;
 const PROMPT: &str = "C:\\>";
+/// Wait before resending an unanswered DHCP message.
+const DHCP_RETRY_MS: u64 = 4000;
+/// DHCP gives up after this many unanswered messages.
+const DHCP_ATTEMPTS: u8 = 4;
 
 #[derive(Debug)]
 pub struct PingJob {
@@ -66,8 +71,32 @@ pub enum Job {
     Trace(TraceJob),
 }
 
+/// Where the DHCP client is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum DhcpState {
+    /// Static address, or DHCP not started yet.
+    #[default]
+    Idle,
+    /// Discover sent, waiting for an offer.
+    Selecting { xid: u32, tries: u8 },
+    /// Took an offer, Request sent, waiting for the Ack.
+    Requesting { xid: u32, tries: u8, offer: Box<DhcpMessage> },
+    Bound,
+    /// No server answered.
+    Failed,
+    /// `ipconfig /release`: stay without an address until `/renew`.
+    Released,
+}
+
 #[derive(Debug, Default)]
 pub struct PcRuntime {
+    pub dhcp: DhcpState,
+    /// Print the DHCP result in the command prompt (`ipconfig /renew`).
+    dhcp_announce: bool,
+    dhcp_generation: u64,
+    /// Link state seen by the last `links_updated`, to notice a cable
+    /// coming up.
+    link_was_up: bool,
     pub arp: BTreeMap<Ipv4Addr, MacAddr>,
     /// Packets waiting for the MAC address of their next hop.
     pending: Vec<(Ipv4Addr, Ipv4Packet)>,
@@ -83,6 +112,9 @@ pub struct Pc {
     pub interfaces: Vec<Interface>,
     #[serde(default)]
     pub gateway: Option<Ipv4Addr>,
+    /// Get the address from a DHCP server instead of the static settings.
+    #[serde(default)]
+    pub dhcp: bool,
     #[serde(default)]
     pub history: VecDeque<String>,
     #[serde(skip)]
@@ -122,7 +154,7 @@ impl IpConfigError {
 impl Pc {
     pub fn new(mut next_mac: impl FnMut() -> MacAddr) -> Self {
         let interfaces = make_ports("FastEthernet", 0..1, true, &mut next_mac);
-        Pc { interfaces, gateway: None, history: VecDeque::new(), rt: PcRuntime::default() }
+        Pc { interfaces, gateway: None, dhcp: false, history: VecDeque::new(), rt: PcRuntime::default() }
     }
 
     pub fn addr(&self) -> Option<IfaceAddr> {
@@ -147,8 +179,23 @@ impl Pc {
         }
         self.interfaces[0].addr = addr;
         self.gateway = gateway;
+        self.dhcp = false;
+        self.rt.dhcp = DhcpState::Idle;
         self.forget_neighbors();
         Ok(())
+    }
+
+    /// `dhcp_status` for the IP configuration form.
+    pub fn dhcp_status(&self) -> Option<&'static str> {
+        if !self.dhcp {
+            return None;
+        }
+        Some(match self.rt.dhcp {
+            DhcpState::Idle | DhcpState::Selecting { .. } | DhcpState::Requesting { .. } => "requesting",
+            DhcpState::Bound => "bound",
+            DhcpState::Failed => "failed",
+            DhcpState::Released => "released",
+        })
     }
 
     pub fn forget_neighbors(&mut self) {
@@ -252,6 +299,18 @@ impl Pc {
         match args {
             [] => say(actions, &self.ipconfig_text(false)),
             [flag] if flag.eq_ignore_ascii_case("/all") => say(actions, &self.ipconfig_text(true)),
+            [flag] if flag.eq_ignore_ascii_case("/renew") => {
+                actions.extend(self.use_dhcp(true));
+            }
+            [flag] if flag.eq_ignore_ascii_case("/release") => {
+                if !self.dhcp {
+                    return say(actions, "DHCP is not enabled on this interface.\n\n");
+                }
+                self.release_address();
+                self.rt.dhcp = DhcpState::Released;
+                actions.push(Action::ConfigChanged);
+                say(actions, &self.ipconfig_text(false));
+            }
             // `ipconfig 192.168.1.10 255.255.255.0 [192.168.1.1]`, as in Packet Tracer.
             [ip, mask, rest @ ..] if rest.len() <= 1 => {
                 let parsed = (ip.parse::<Ipv4Addr>(), mask.parse::<Ipv4Addr>());
@@ -269,7 +328,10 @@ impl Pc {
                     Err(e) => say(actions, &format!("{}\n\n", e.console_message())),
                 }
             }
-            _ => say(actions, "Usage: ipconfig [/all] | ipconfig IP_address subnet_mask [default_gateway]\n\n"),
+            _ => say(
+                actions,
+                "Usage: ipconfig [/all | /renew | /release] | ipconfig IP_address subnet_mask [default_gateway]\n\n",
+            ),
         }
     }
 
@@ -278,6 +340,7 @@ impl Pc {
         let mut out = format!("\n{} Connection:(default port)\n\n", port.name);
         if all {
             let _ = writeln!(out, "   Physical Address................: {}", port.mac.to_string().to_uppercase());
+            let _ = writeln!(out, "   DHCP Enabled....................: {}", if self.dhcp { "Yes" } else { "No" });
         }
         let (ip, mask) = match port.addr {
             Some(a) => (a.ip.to_string(), a.mask.to_string()),
@@ -331,8 +394,12 @@ impl Pc {
 
     pub fn on_timer(&mut self, timer: Timer, now: u64) -> Vec<Action> {
         let mut actions = Vec::new();
-        if let Timer::PcStep { generation } = timer {
-            self.step(generation, now, &mut actions);
+        match timer {
+            Timer::PcStep { generation } => self.step(generation, now, &mut actions),
+            Timer::DhcpRetry { generation } if generation == self.rt.dhcp_generation => {
+                self.dhcp_retry(&mut actions)
+            }
+            _ => {}
         }
         actions
     }
@@ -486,11 +553,22 @@ impl Pc {
         if !ifc.oper_up || (frame.dst != ifc.mac && !frame.dst.is_broadcast()) {
             return actions;
         }
+        if frame.vlan.is_some() {
+            return actions; // PCs do not understand 802.1Q tags
+        }
+        if let FramePayload::Ipv4(Ipv4Packet {
+            payload: IpPayload::Udp(UdpDatagram { dst_port: DHCP_CLIENT_PORT, data: UdpData::Dhcp(msg), .. }),
+            ..
+        }) = &frame.payload
+        {
+            self.dhcp_reply(msg, &mut actions);
+            return actions;
+        }
         let Some(own) = ifc.addr else { return actions };
         match frame.payload {
             FramePayload::Arp(arp) => self.handle_arp(own, arp, &mut actions),
             FramePayload::Ipv4(pkt) if pkt.dst == own.ip => self.handle_ipv4(pkt, now, &mut actions),
-            FramePayload::Ipv4(_) => {}
+            FramePayload::Ipv4(_) | FramePayload::Bpdu(_) => {}
         }
         actions
     }
@@ -507,17 +585,17 @@ impl Pc {
         if arp.op == ArpOp::Request {
             actions.push(Action::Send {
                 iface: 0,
-                frame: Frame {
-                    src: mac,
-                    dst: arp.sender_mac,
-                    payload: FramePayload::Arp(ArpPacket {
+                frame: Frame::new(
+                    mac,
+                    arp.sender_mac,
+                    FramePayload::Arp(ArpPacket {
                         op: ArpOp::Reply,
                         sender_mac: mac,
                         sender_ip: own.ip,
                         target_mac: arp.sender_mac,
                         target_ip: arp.sender_ip,
                     }),
-                },
+                ),
             });
         }
         // Send what was waiting for this neighbour.
@@ -527,13 +605,13 @@ impl Pc {
         for (_, pkt) in ready {
             actions.push(Action::Send {
                 iface: 0,
-                frame: Frame { src: mac, dst: arp.sender_mac, payload: FramePayload::Ipv4(pkt) },
+                frame: Frame::new(mac, arp.sender_mac, FramePayload::Ipv4(pkt)),
             });
         }
     }
 
     fn handle_ipv4(&mut self, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
-        let IpPayload::Icmp(msg) = pkt.payload;
+        let IpPayload::Icmp(msg) = pkt.payload else { return };
         match msg.kind {
             IcmpType::EchoRequest => {
                 let reply = Ipv4Packet {
@@ -562,32 +640,165 @@ impl Pc {
         };
         let mac = self.interfaces[0].mac;
         if let Some(&dst) = self.rt.arp.get(&next_hop) {
-            actions.push(Action::Send { iface: 0, frame: Frame { src: mac, dst, payload: FramePayload::Ipv4(pkt) } });
+            actions.push(Action::Send { iface: 0, frame: Frame::new(mac, dst, FramePayload::Ipv4(pkt)) });
             return true;
         }
 
-        let already_asking = self.rt.pending.iter().any(|(hop, _)| *hop == next_hop);
+        // Like Windows, every unanswered packet asks again; an older packet
+        // still waiting for the same neighbor is given up.
+        self.rt.pending.retain(|(hop, _)| *hop != next_hop);
         if self.rt.pending.len() >= PENDING_LIMIT {
             self.rt.pending.remove(0);
         }
         self.rt.pending.push((next_hop, pkt));
-        if !already_asking {
-            actions.push(Action::Send {
-                iface: 0,
-                frame: Frame {
-                    src: mac,
-                    dst: MacAddr::BROADCAST,
-                    payload: FramePayload::Arp(ArpPacket {
-                        op: ArpOp::Request,
-                        sender_mac: mac,
-                        sender_ip: own.ip,
-                        target_mac: MacAddr::ZERO,
-                        target_ip: next_hop,
-                    }),
-                },
-            });
-        }
+        actions.push(Action::Send {
+            iface: 0,
+            frame: Frame::new(
+                mac,
+                MacAddr::BROADCAST,
+                FramePayload::Arp(ArpPacket {
+                    op: ArpOp::Request,
+                    sender_mac: mac,
+                    sender_ip: own.ip,
+                    target_mac: MacAddr::ZERO,
+                    target_ip: next_hop,
+                }),
+            ),
+        });
         true
+    }
+}
+
+impl Pc {
+    // ----- DHCP client ---------------------------------------------------
+
+    /// Switches to DHCP and asks for an address. `announce` prints the
+    /// outcome in the command prompt.
+    pub fn use_dhcp(&mut self, announce: bool) -> Vec<Action> {
+        let mut actions = Vec::new();
+        self.dhcp = true;
+        self.release_address();
+        self.rt.dhcp_announce = announce;
+        self.start_discover(&mut actions);
+        actions.push(Action::ConfigChanged);
+        actions
+    }
+
+    fn release_address(&mut self) {
+        self.interfaces[0].addr = None;
+        self.gateway = None;
+        self.forget_neighbors();
+    }
+
+    /// After link changes: a DHCP PC that has no address yet asks for one
+    /// as soon as its cable comes up.
+    pub fn links_updated(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let up = self.interfaces[0].oper_up;
+        let came_up = up && !self.rt.link_was_up;
+        self.rt.link_was_up = up;
+        // Released stays released until `ipconfig /renew`.
+        let waiting = !matches!(self.rt.dhcp, DhcpState::Bound | DhcpState::Released);
+        if self.dhcp && waiting && came_up && self.addr().is_none() {
+            self.start_discover(&mut actions);
+        }
+        actions
+    }
+
+    fn start_discover(&mut self, actions: &mut Vec<Action>) {
+        // Any unique-looking number will do as a transaction id.
+        let mac = self.interfaces[0].mac.0;
+        let xid = u32::from_be_bytes([mac[3], mac[4], mac[5], 0]) ^ (self.rt.dhcp_generation as u32).wrapping_mul(2654435761);
+        self.rt.dhcp = DhcpState::Selecting { xid, tries: 1 };
+        self.send_dhcp(DhcpOp::Discover, xid, None, None, actions);
+    }
+
+    fn dhcp_retry(&mut self, actions: &mut Vec<Action>) {
+        match self.rt.dhcp.clone() {
+            DhcpState::Selecting { xid, tries } if tries < DHCP_ATTEMPTS => {
+                self.rt.dhcp = DhcpState::Selecting { xid, tries: tries + 1 };
+                self.send_dhcp(DhcpOp::Discover, xid, None, None, actions);
+            }
+            DhcpState::Requesting { xid, tries, offer } if tries < DHCP_ATTEMPTS => {
+                let (requested, server) = (Some(offer.your_ip), offer.server);
+                self.rt.dhcp = DhcpState::Requesting { xid, tries: tries + 1, offer };
+                self.send_dhcp(DhcpOp::Request, xid, requested, server, actions);
+            }
+            DhcpState::Selecting { .. } | DhcpState::Requesting { .. } => {
+                self.rt.dhcp = DhcpState::Failed;
+                actions.push(Action::ConfigChanged);
+                if std::mem::take(&mut self.rt.dhcp_announce) {
+                    say(actions, "DHCP request failed. \n\n");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Broadcasts a client message (we have no address yet) and arms the
+    /// retry timer.
+    fn send_dhcp(
+        &mut self,
+        op: DhcpOp,
+        xid: u32,
+        requested: Option<Ipv4Addr>,
+        server: Option<Ipv4Addr>,
+        actions: &mut Vec<Action>,
+    ) {
+        let mac = self.interfaces[0].mac;
+        let msg = DhcpMessage {
+            op,
+            xid,
+            client_mac: mac,
+            your_ip: Ipv4Addr::UNSPECIFIED,
+            server,
+            requested,
+            mask: None,
+            router: None,
+            dns: None,
+        };
+        let packet = Ipv4Packet {
+            src: Ipv4Addr::UNSPECIFIED,
+            dst: Ipv4Addr::BROADCAST,
+            ttl: HOST_TTL,
+            payload: IpPayload::Udp(UdpDatagram {
+                src_port: DHCP_CLIENT_PORT,
+                dst_port: DHCP_SERVER_PORT,
+                data: UdpData::Dhcp(msg),
+            }),
+        };
+        actions.push(Action::Send { iface: 0, frame: Frame::new(mac, MacAddr::BROADCAST, FramePayload::Ipv4(packet)) });
+        self.rt.dhcp_generation += 1;
+        let generation = self.rt.dhcp_generation;
+        actions.push(Action::Schedule { delay_ms: DHCP_RETRY_MS, timer: Timer::DhcpRetry { generation } });
+    }
+
+    fn dhcp_reply(&mut self, msg: &DhcpMessage, actions: &mut Vec<Action>) {
+        if msg.client_mac != self.interfaces[0].mac {
+            return;
+        }
+        match (&self.rt.dhcp, msg.op) {
+            // Take the first offer.
+            (DhcpState::Selecting { xid, .. }, DhcpOp::Offer) if *xid == msg.xid => {
+                let xid = *xid;
+                self.rt.dhcp = DhcpState::Requesting { xid, tries: 1, offer: Box::new(msg.clone()) };
+                self.send_dhcp(DhcpOp::Request, xid, Some(msg.your_ip), msg.server, actions);
+            }
+            (DhcpState::Requesting { xid, .. }, DhcpOp::Ack) if *xid == msg.xid => {
+                let mask = msg.mask.unwrap_or(Ipv4Addr::new(255, 255, 255, 0));
+                self.interfaces[0].addr = Some(IfaceAddr { ip: msg.your_ip, mask });
+                self.gateway = msg.router;
+                self.forget_neighbors();
+                self.rt.dhcp = DhcpState::Bound;
+                self.rt.dhcp_generation += 1; // cancel the retry
+                actions.push(Action::ConfigChanged);
+                if std::mem::take(&mut self.rt.dhcp_announce) {
+                    say(actions, &self.ipconfig_text(false));
+                }
+            }
+            (DhcpState::Requesting { xid, .. }, DhcpOp::Nak) if *xid == msg.xid => self.start_discover(actions),
+            _ => {}
+        }
     }
 }
 
@@ -637,7 +848,7 @@ const HELP: &str = "\nAvailable Commands:\n\
   arp        Display the arp table (arp -a) or clear it (arp -d)\n\
   cls        Clear the screen\n\
   help       Display the list of available commands\n\
-  ipconfig   Display or set the IP configuration\n\
+  ipconfig   Display or set the IP configuration (/all, /renew, /release)\n\
   ping       Send echo messages\n\
   tracert    Trace route to destination\n\n\
 Press Ctrl+C to stop a running ping or tracert.\n\n";

@@ -3,6 +3,7 @@
 //! Clients only ever see these view types, never the engine's internals.
 
 use crate::device::{DeviceKind, Node};
+use crate::switch::{PortMode, SwitchPort};
 use crate::topology::{CableType, Topology};
 use crate::{DeviceId, LinkId};
 use serde::Serialize;
@@ -26,6 +27,10 @@ pub struct DeviceView {
     pub interfaces: Vec<InterfaceView>,
     /// PCs only: the default gateway.
     pub gateway: Option<String>,
+    /// PCs only: address comes from DHCP.
+    pub dhcp: bool,
+    /// PCs using DHCP: "requesting", "bound", "failed" or "released".
+    pub dhcp_status: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -43,6 +48,12 @@ pub struct InterfaceView {
     /// Blocked by spanning tree (switch ports).
     pub blocking: bool,
     pub link: Option<LinkId>,
+    /// Router subinterfaces: index of the physical port.
+    pub parent: Option<usize>,
+    /// Router subinterfaces: VLAN of `encapsulation dot1Q`.
+    pub vlan: Option<u16>,
+    /// Switch ports: "access 10" or "trunk".
+    pub switchport: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -82,9 +93,14 @@ impl Topology {
                     Node::Pc(pc) => pc.gateway.map(|g| g.to_string()),
                     _ => None,
                 },
+                dhcp: matches!(&d.node, Node::Pc(pc) if pc.dhcp),
+                dhcp_status: match &d.node {
+                    Node::Pc(pc) if pc.dhcp => pc.dhcp_status().map(str::to_string),
+                    _ => None,
+                },
                 interfaces: d
                     .node
-                    .ports()
+                    .all_interfaces()
                     .iter()
                     .enumerate()
                     .map(|(index, i)| InterfaceView {
@@ -100,6 +116,12 @@ impl Topology {
                         oper_up: i.oper_up,
                         blocking: i.blocking,
                         link: i.link,
+                        parent: i.parent,
+                        vlan: i.dot1q,
+                        switchport: match &d.node {
+                            Node::Switch(s) => Some(switchport_label(&s.switchports[index])),
+                            _ => None,
+                        },
                     })
                     .collect(),
             })
@@ -126,5 +148,12 @@ impl Topology {
             .collect();
 
         TopologyView { name: self.name.clone(), devices, links }
+    }
+}
+
+fn switchport_label(sp: &SwitchPort) -> String {
+    match sp.mode {
+        PortMode::Access => format!("access {}", sp.access_vlan),
+        PortMode::Trunk => "trunk".to_string(),
     }
 }

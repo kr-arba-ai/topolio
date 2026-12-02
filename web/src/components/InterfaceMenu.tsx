@@ -39,7 +39,7 @@ export function InterfaceMenu(props: {
   return (
     <div ref={ref} className="menu" style={pos}>
       <div className="menu-title">{props.device.name}</div>
-      {props.device.interfaces.map((i) => {
+      {props.device.interfaces.filter((i) => i.parent === null).map((i) => {
         const used = i.link !== null;
         return (
           <button key={i.index} className="menu-item" disabled={used} onClick={() => props.onPick(i.index)}>

@@ -12,7 +12,10 @@ pub fn prompt<D: IosDevice>(dev: &D) -> String {
         CliMode::UserExec => format!("{h}>"),
         CliMode::PrivExec => format!("{h}#"),
         CliMode::GlobalConfig => format!("{h}(config)#"),
+        CliMode::InterfaceConfig(i) if dev.ports()[i].is_subinterface() => format!("{h}(config-subif)#"),
         CliMode::InterfaceConfig(_) => format!("{h}(config-if)#"),
+        CliMode::VlanConfig(_) => format!("{h}(config-vlan)#"),
+        CliMode::DhcpConfig(_) => format!("{h}(dhcp-config)#"),
     }
 }
 
@@ -72,8 +75,8 @@ fn execute<D: IosDevice>(dev: &mut D, line: &str, caret_base: usize, now: u64, a
     let mut result = parse_in_mode(dev, mode, &tokens, line);
 
     // IOS lets you type global commands (hostname, ip route, ...) in
-    // interface mode; it drops back to global config to run them.
-    if let (CliMode::InterfaceConfig(_), Err(ParseError::Invalid { .. } | ParseError::Incomplete)) = (mode, &result) {
+    // interface, VLAN or pool mode; it drops back to global config to run them.
+    if D::is_submode(mode) && matches!(result, Err(ParseError::Invalid { .. } | ParseError::Incomplete)) {
         if let Ok(parsed) = parse_in_mode(dev, CliMode::GlobalConfig, &tokens, line) {
             dev.shell_mut().mode = CliMode::GlobalConfig;
             result = Ok(parsed);
@@ -115,7 +118,9 @@ fn run<D: IosDevice>(dev: &mut D, parsed: Parsed, caret_base: usize, now: u64, a
                 dev.shell_mut().mode = CliMode::PrivExec;
                 say(actions, CONFIG_DONE.into());
             }
-            CliMode::InterfaceConfig(_) => dev.shell_mut().mode = CliMode::GlobalConfig,
+            CliMode::InterfaceConfig(_) | CliMode::VlanConfig(_) | CliMode::DhcpConfig(_) => {
+                dev.shell_mut().mode = CliMode::GlobalConfig
+            }
         },
         Cmd::Logout => logout(dev, actions),
         Cmd::End => {
@@ -210,6 +215,13 @@ pub(super) fn ip_arg(args: &[Arg], n: usize) -> std::net::Ipv4Addr {
     }
 }
 
+pub(super) fn num_arg(args: &[Arg], n: usize) -> u32 {
+    match args.get(n) {
+        Some(Arg::Num(v)) => *v,
+        _ => 0,
+    }
+}
+
 pub(super) fn iface_arg(args: &[Arg], n: usize) -> usize {
     match args.get(n) {
         Some(Arg::Iface(i)) => *i,
@@ -217,7 +229,7 @@ pub(super) fn iface_arg(args: &[Arg], n: usize) -> usize {
     }
 }
 
-fn word_arg(args: &[Arg], n: usize) -> String {
+pub(super) fn word_arg(args: &[Arg], n: usize) -> String {
     match args.get(n) {
         Some(Arg::Word(w)) => w.clone(),
         _ => String::new(),

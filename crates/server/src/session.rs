@@ -121,6 +121,12 @@ impl Session {
                     changed = false;
                 }
             }
+            ClientMsg::UsePcDhcp { device } => {
+                if let Err(message) = topo.set_pc_dhcp(device) {
+                    replies.push(ServerMsg::Error { message });
+                    changed = false;
+                }
+            }
             ClientMsg::Save => {
                 changed = false;
                 match self.store.save(&self.key, &state.topology) {

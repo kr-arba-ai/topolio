@@ -31,6 +31,10 @@ pub enum CliMode {
     PrivExec,
     GlobalConfig,
     InterfaceConfig(usize),
+    /// `vlan 10` on a switch.
+    VlanConfig(u16),
+    /// `ip dhcp pool NAME` on a router (index into the pools).
+    DhcpConfig(usize),
 }
 
 /// Which command set a device understands.
@@ -95,4 +99,10 @@ pub trait IosDevice {
 
     /// A port was shut down or re-enabled.
     fn port_config_changed(&mut self, _port: usize) {}
+
+    /// Sub-modes reached from global configuration
+    /// (`config-if`, `config-subif`, `config-vlan`, `dhcp-config`).
+    fn is_submode(mode: CliMode) -> bool {
+        matches!(mode, CliMode::InterfaceConfig(_) | CliMode::VlanConfig(_) | CliMode::DhcpConfig(_))
+    }
 }

@@ -46,6 +46,10 @@ pub enum Timer {
     PingStep { generation: u64 },
     /// Advance the PC's running ping or tracert.
     PcStep { generation: u64 },
+    /// PC: resend a DHCP message that got no answer.
+    DhcpRetry { generation: u64 },
+    /// Switch: send spanning tree BPDUs (every 2 s).
+    StpHello,
 }
 
 /// Result of one line of console input.
@@ -85,9 +89,10 @@ impl Node {
         }
     }
 
+    /// Physical ports, the ones cables plug into.
     pub fn ports(&self) -> &[Interface] {
         match self {
-            Node::Router(r) => &r.interfaces,
+            Node::Router(r) => &r.interfaces[..r.physical_count()],
             Node::Switch(s) => &s.interfaces,
             Node::Pc(p) => &p.interfaces,
         }
@@ -95,9 +100,49 @@ impl Node {
 
     pub fn ports_mut(&mut self) -> &mut [Interface] {
         match self {
-            Node::Router(r) => &mut r.interfaces,
+            Node::Router(r) => {
+                let n = r.physical_count();
+                &mut r.interfaces[..n]
+            }
             Node::Switch(s) => &mut s.interfaces,
             Node::Pc(p) => &mut p.interfaces,
+        }
+    }
+
+    /// Physical ports followed by subinterfaces (routers).
+    pub fn all_interfaces(&self) -> &[Interface] {
+        match self {
+            Node::Router(r) => &r.interfaces,
+            _ => self.ports(),
+        }
+    }
+
+    /// Called once after loading a saved topology.
+    pub fn after_load(&mut self) {
+        match self {
+            Node::Switch(s) => s.after_load(),
+            Node::Pc(p) if p.dhcp && p.addr().is_some() => p.rt.dhcp = crate::pc::DhcpState::Bound,
+            _ => {}
+        }
+    }
+
+    /// Timers a device needs from the start (switch hellos).
+    pub fn start_timers(&self) -> Vec<Action> {
+        match self {
+            Node::Switch(_) => vec![Action::Schedule { delay_ms: 0, timer: Timer::StpHello }],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Called after the topology re-derived which ports are up.
+    pub fn links_updated(&mut self) -> Vec<Action> {
+        match self {
+            Node::Router(r) => {
+                r.refresh_subinterfaces();
+                Vec::new()
+            }
+            Node::Switch(_) => Vec::new(),
+            Node::Pc(p) => p.links_updated(),
         }
     }
 
@@ -137,7 +182,11 @@ impl Node {
 
     pub fn console_input(&mut self, line: &str, now: u64) -> ConsoleOutcome {
         match self {
-            Node::Router(r) => crate::cli::console_input(r, line, now),
+            Node::Router(r) => {
+                let mut outcome = crate::cli::console_input(r, line, now);
+                outcome.actions = r.to_wire(outcome.actions);
+                outcome
+            }
             Node::Switch(s) => crate::cli::console_input(s, line, now),
             Node::Pc(p) => p.console_input(line, now),
         }
@@ -155,7 +204,10 @@ impl Node {
     /// Ctrl+C: stops a running ping or tracert.
     pub fn interrupt(&mut self) -> Vec<Action> {
         match self {
-            Node::Router(r) => r.abort_ping(),
+            Node::Router(r) => {
+                let actions = r.abort_ping();
+                r.to_wire(actions)
+            }
             Node::Switch(_) => Vec::new(),
             Node::Pc(p) => p.interrupt(),
         }
@@ -163,7 +215,10 @@ impl Node {
 
     pub fn receive(&mut self, port: usize, frame: Frame, now: u64) -> Vec<Action> {
         match self {
-            Node::Router(r) => r.receive(port, frame, now),
+            Node::Router(r) => {
+                let actions = r.receive(port, frame, now);
+                r.to_wire(actions)
+            }
             Node::Switch(s) => s.receive(port, frame, now),
             Node::Pc(p) => p.receive(port, frame, now),
         }
@@ -171,8 +226,11 @@ impl Node {
 
     pub fn on_timer(&mut self, timer: Timer, now: u64) -> Vec<Action> {
         match self {
-            Node::Router(r) => r.on_timer(timer, now),
-            Node::Switch(_) => Vec::new(),
+            Node::Router(r) => {
+                let actions = r.on_timer(timer, now);
+                r.to_wire(actions)
+            }
+            Node::Switch(s) => s.on_timer(timer),
             Node::Pc(p) => p.on_timer(timer, now),
         }
     }

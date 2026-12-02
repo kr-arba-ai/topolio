@@ -7,7 +7,7 @@ export type DeviceKind = 'router' | 'switch' | 'pc';
 export type CableType = 'straight' | 'crossover';
 export type CableChoice = 'auto' | CableType;
 /** Protocol family of a packet. New kinds appear automatically in the filter. */
-export type PacketKind = 'ARP' | 'ICMP' | (string & {});
+export type PacketKind = 'ARP' | 'ICMP' | 'DHCP' | 'STP' | (string & {});
 
 export interface InterfaceView {
   index: number;
@@ -23,6 +23,12 @@ export interface InterfaceView {
   /** Blocked by spanning tree (switch ports). */
   blocking: boolean;
   link: LinkId | null;
+  /** Router subinterfaces: index of the physical port. */
+  parent: number | null;
+  /** Router subinterfaces: VLAN of `encapsulation dot1Q`. */
+  vlan: number | null;
+  /** Switch ports: "access 10" or "trunk". */
+  switchport: string | null;
 }
 
 export interface DeviceView {
@@ -36,6 +42,10 @@ export interface DeviceView {
   interfaces: InterfaceView[];
   /** PCs only. */
   gateway: string | null;
+  /** PCs only: address comes from DHCP. */
+  dhcp: boolean;
+  /** PCs using DHCP. */
+  dhcp_status: 'requesting' | 'bound' | 'failed' | 'released' | null;
 }
 
 export interface LinkEndView {
@@ -113,4 +123,5 @@ export type ClientMsg =
   | { type: 'console_complete'; device: DeviceId; line: string }
   | { type: 'console_break'; device: DeviceId }
   | { type: 'set_pc_ip'; device: DeviceId; ip: string; mask: string; gateway: string }
+  | { type: 'use_pc_dhcp'; device: DeviceId }
   | { type: 'save' };

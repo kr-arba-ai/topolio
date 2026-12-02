@@ -163,9 +163,17 @@ impl Topology {
 
     /// Call after deserializing: derives link states without console noise.
     pub fn after_load(&mut self) {
-        self.update_link_states(false);
-        for id in self.devices.keys().copied().collect::<Vec<_>>() {
+        for dev in self.devices.values_mut() {
+            dev.node.after_load();
+        }
+        let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
+        for &id in &ids {
             self.console_write(id, self.devices[&id].node.boot_banner());
+        }
+        self.update_link_states(false);
+        for id in ids {
+            let timers = self.devices[&id].node.start_timers();
+            self.apply(id, timers);
         }
         self.rt.dirty = false;
     }
@@ -199,6 +207,8 @@ impl Topology {
         self.rt.dirty = true;
         // A new switch takes part in spanning tree right away.
         self.update_link_states(false);
+        let timers = self.devices[&id].node.start_timers();
+        self.apply(id, timers);
         id
     }
 
@@ -337,6 +347,16 @@ impl Topology {
         };
         pc.set_ip(addr, gateway).map_err(|e| e.message().to_string())?;
         self.rt.dirty = true;
+        Ok(())
+    }
+
+    /// Switches a PC to DHCP and asks for an address right away.
+    pub fn set_pc_dhcp(&mut self, device: DeviceId) -> Result<(), String> {
+        let Some(Node::Pc(pc)) = self.devices.get_mut(&device).map(|d| &mut d.node) else {
+            return Err("PC가 아닙니다.".into());
+        };
+        let actions = pc.use_dhcp(false);
+        self.apply(device, actions);
         Ok(())
     }
 
@@ -517,6 +537,13 @@ impl Topology {
         if self.update_spanning_tree() {
             self.rt.dirty = true;
         }
+        // Let devices react (router subinterfaces follow their port, a DHCP
+        // PC asks for an address once its cable is up).
+        for id in self.devices.keys().copied().collect::<Vec<_>>() {
+            let Some(dev) = self.devices.get_mut(&id) else { continue };
+            let actions = dev.node.links_updated();
+            self.apply(id, actions);
+        }
     }
 }
 
@@ -537,6 +564,7 @@ fn link_change_message(name: &str, from: LinkReport, to: LinkReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::PacketKind;
 
     fn type_lines(t: &mut Topology, dev: DeviceId, lines: &[&str]) {
         for l in lines {
@@ -732,7 +760,8 @@ mod tests {
         run_for(&mut t, 40_000);
         assert!(log(&t, a).contains("Lost = 0 (0% loss)"), "{}", log(&t, a));
         // A broadcast storm would produce thousands of frames.
-        assert!(t.drain_events().len() < 200);
+        let data_frames = t.drain_events().iter().filter(|e| !matches!(e, SimEvent::Packet(p) if p.kind == PacketKind::Stp)).count();
+        assert!(data_frames < 200, "{data_frames}");
 
         t.console_input(s3, "show spanning-tree");
         let out = log(&t, s3);
@@ -816,5 +845,115 @@ mod tests {
         assert_eq!(view.devices[0].hostname, "R1");
         assert_eq!(view.devices[0].kind, DeviceKind::Router);
         assert_eq!(t.console_snapshot(1).unwrap().history, ["enable"]);
+    }
+
+    fn pc_addr(t: &Topology, pc: DeviceId) -> Option<String> {
+        match &t.devices[&pc].node {
+            Node::Pc(p) => p.addr().map(|a| a.ip.to_string()),
+            _ => None,
+        }
+    }
+
+    fn packets(t: &mut Topology) -> Vec<PacketEvent> {
+        t.drain_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                SimEvent::Packet(p) => Some(p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn vlan_lab_gets_addresses_and_routes_between_vlans() {
+        let mut t = crate::lab::vlan_lab();
+        crate::lab::run_for(&mut t, 10_000);
+        let (router, switch, pcs) = (1, 2, [3, 4, 5]);
+        let addrs: Vec<_> = pcs.iter().map(|&pc| pc_addr(&t, pc)).collect();
+        assert_eq!(
+            addrs,
+            [Some("192.168.10.10".into()), Some("192.168.20.10".into()), Some("192.168.30.10".into())]
+        );
+
+        let seen = packets(&mut t);
+        assert!(seen.iter().any(|p| p.kind == PacketKind::Dhcp && p.summary.starts_with("[VLAN 20]")));
+        assert!(seen.iter().any(|p| p.kind == PacketKind::Stp && p.summary.contains("RSTP")), "BPDU hellos");
+
+        t.console_input(pcs[0], "ping 192.168.30.10");
+        crate::lab::run_for(&mut t, 20_000);
+        // The first echo is lost while the router ARPs for PC2, as on real gear.
+        assert!(log(&t, pcs[0]).contains("Received = 3, Lost = 1 (25% loss)"), "{}", log(&t, pcs[0]));
+        let seen = packets(&mut t);
+        // Inter-VLAN traffic crosses the trunk tagged with both VLANs.
+        assert!(seen.iter().any(|p| p.kind == PacketKind::Icmp && p.summary.starts_with("[VLAN 10]")));
+        assert!(seen.iter().any(|p| p.kind == PacketKind::Icmp && p.summary.starts_with("[VLAN 30]")));
+
+        type_lines(&mut t, router, &["show ip dhcp binding", "show running-config"]);
+        let out = log(&t, router);
+        assert!(out.contains("192.168.20.10"), "{out}");
+        assert!(out.contains("interface GigabitEthernet0/0.30\n description VLAN30 gateway\n encapsulation dot1Q 30\n ip address 192.168.30.1 255.255.255.0"), "{out}");
+        assert!(out.contains("ip dhcp pool VLAN10\n network 192.168.10.0 255.255.255.0\n default-router 192.168.10.1"), "{out}");
+
+        type_lines(&mut t, switch, &["show vlan brief", "show interfaces trunk", "show spanning-tree", "show mac address-table"]);
+        let out = log(&t, switch);
+        assert!(out.contains("10   SALES                            active    Fa0/1"), "{out}");
+        assert!(out.contains("Gi0/1       on           802.1q         trunking      1"), "{out}");
+        assert!(out.contains("VLAN0030\n  Spanning tree enabled protocol rstp"), "{out}");
+        assert!(out.contains("  20    "), "{out}");
+
+        // Survives a save and reload with the addresses kept.
+        let json = serde_json::to_string(&t).unwrap();
+        let mut loaded: Topology = serde_json::from_str(&json).unwrap();
+        loaded.after_load();
+        assert_eq!(pc_addr(&loaded, pcs[2]).as_deref(), Some("192.168.30.10"));
+        assert_eq!(loaded.view().devices[4].dhcp_status.as_deref(), Some("bound"));
+        assert_eq!(loaded.view().devices[0].interfaces.len(), 6, "3 physical ports + 3 subinterfaces");
+    }
+
+    #[test]
+    fn access_ports_in_different_vlans_are_isolated() {
+        let mut t = Topology::new("test");
+        let s = t.add_device(DeviceKind::Switch, 0.0, 0.0);
+        let a = pc_with_ip(&mut t, "10.0.0.1", None);
+        let b = pc_with_ip(&mut t, "10.0.0.2", None);
+        t.connect(ep(a, 0), ep(s, 0), CableChoice::Auto).unwrap();
+        t.connect(ep(b, 0), ep(s, 1), CableChoice::Auto).unwrap();
+        type_lines(&mut t, s, &["en", "conf t", "int fa0/2", "switchport access vlan 20"]);
+        assert!(log(&t, s).contains("% Access VLAN does not exist. Creating vlan 20"));
+
+        t.console_input(a, "ping 10.0.0.2");
+        run_for(&mut t, 40_000);
+
+        assert!(log(&t, a).contains("Lost = 4 (100% loss)"), "{}", log(&t, a));
+
+        type_lines(&mut t, s, &["switchport access vlan 1"]);
+        t.console_input(a, "ping 10.0.0.2");
+        run_for(&mut t, 40_000);
+        assert!(log(&t, a).contains("Received = 4, Lost = 0 (0% loss)"), "{}", log(&t, a));
+    }
+
+    #[test]
+    fn dhcp_without_a_server_fails_and_static_ip_still_works() {
+        let mut t = Topology::new("test");
+        let s = t.add_device(DeviceKind::Switch, 0.0, 0.0);
+        let pc = t.add_device(DeviceKind::Pc, 0.0, 0.0);
+        t.connect(ep(pc, 0), ep(s, 0), CableChoice::Auto).unwrap();
+        t.set_pc_dhcp(pc).unwrap();
+        assert_eq!(t.view().devices[1].dhcp_status.as_deref(), Some("requesting"));
+        run_for(&mut t, 30_000);
+        assert_eq!(t.view().devices[1].dhcp_status.as_deref(), Some("failed"));
+        t.set_pc_ip(pc, "10.0.0.5".parse().ok(), "255.255.255.0".parse().ok(), None).unwrap();
+        assert!(!t.view().devices[1].dhcp);
+    }
+
+    #[test]
+    fn subinterface_needs_encapsulation_before_an_address() {
+        let mut t = Topology::new("test");
+        let r = t.add_device(DeviceKind::Router, 0.0, 0.0);
+        type_lines(&mut t, r, &["en", "conf t", "int g0/0.5", "ip address 10.5.0.1 255.255.255.0"]);
+        assert!(log(&t, r).contains("is only allowed if that"), "{}", log(&t, r));
+        type_lines(&mut t, r, &["encapsulation dot1q 5", "ip address 10.5.0.1 255.255.255.0", "exit", "no interface g0/0.5"]);
+        assert_eq!(t.view().devices[0].interfaces.len(), 3);
+        assert!(log(&t, r).contains("R"));
     }
 }

@@ -10,6 +10,8 @@ pub struct MacAddr(pub [u8; 6]);
 impl MacAddr {
     pub const BROADCAST: MacAddr = MacAddr([0xff; 6]);
     pub const ZERO: MacAddr = MacAddr([0; 6]);
+    /// Destination of spanning tree BPDUs (never forwarded by switches).
+    pub const STP_MULTICAST: MacAddr = MacAddr([0x01, 0x80, 0xc2, 0, 0, 0]);
 
     /// Builds a unique, locally administered address (`02:4e:53` = "NS").
     pub fn from_counter(n: u64) -> Self {

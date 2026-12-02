@@ -12,8 +12,10 @@
 pub mod addr;
 pub mod cli;
 pub mod device;
+pub mod dhcp;
 pub mod events;
 pub mod interface;
+pub mod lab;
 pub mod packet;
 pub mod pc;
 pub mod router;

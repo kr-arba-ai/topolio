@@ -91,6 +91,18 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
   `show ip route`, `show arp`, `show interfaces`, `show running-config`, `show startup-config`,
   `show version`, `write memory`, `copy running-config startup-config`, `clear arp-cache`.
   약어(`sh ip int br`, `conf t`, `no sh`), `?` 도움말, Tab 완성, 방향키 히스토리, IOS식 오류 메시지
+- VLAN (스위치): `vlan 10` / `name SALES`, `switchport mode access|trunk`, `switchport access vlan 10`
+  (없으면 자동 생성), `switchport trunk native vlan N`, `show vlan brief`, `show interfaces trunk`.
+  MAC 테이블은 VLAN별이고 프레임은 자기 VLAN 밖으로 나가지 않습니다. 트렁크는 802.1Q 태그(네이티브 VLAN 제외)
+- 스패닝 트리: `spanning-tree mode pvst|rapid-pvst`. 트리 자체는 VLAN 공통으로 한 번 계산하고, `show spanning-tree`는
+  VLAN별로 보여 줍니다. 지정 포트가 2초마다 BPDU(STP/RSTP)를 보내서 이벤트 목록에 신호로 보입니다
+- 라우터 서브인터페이스(router-on-a-stick): `interface g0/0.10`, `encapsulation dot1Q 10`, `ip address ...`
+- DHCP 서버(라우터): `ip dhcp excluded-address A [B]`, `ip dhcp pool NAME` → `network`, `default-router`,
+  `dns-server`, `show ip dhcp binding`. 서브인터페이스까지 라우터가 붙은 모든 서브넷에 주소를 나눠 줍니다(릴레이 없음, 임대 무기한)
+- PC DHCP: IP 설정 탭에서 "DHCP (자동)"을 고르면 DISCOVER/OFFER/REQUEST/ACK를 주고받고 상태(요청 중/성공/실패)를 보여 줍니다.
+  명령 프롬프트의 `ipconfig /renew`, `ipconfig /release`도 됩니다
+- 실습 토폴로지: `cargo run -p netsim-sim --example vlan_lab -- 저장할경로.json` 이 VLAN 10/20/30 PC 3대 - 스위치 - 라우터
+  구성을 만듭니다(`crates/sim/src/lab.rs`)
 - 라우터의 첫 ping은 ARP 때문에 `.!!!!`, 이후 `!!!!!`. PC는 ARP 동안 패킷을 잡아 두므로 첫 ping도 성공합니다
 - 패킷 이벤트 목록(브라우저에 누적, 최대 5000개), 종류별 필터, 애니메이션 on/off, 클릭하면 계층별 상세
 - 저장: 저장 버튼 / Ctrl+S, 변경 후 5초 뒤 자동 저장. 서버를 재시작해도 장치·케이블·CLI 설정이 그대로 복원됩니다

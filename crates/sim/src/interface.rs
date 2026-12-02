@@ -46,6 +46,12 @@ pub struct Interface {
     pub admin_up: bool,
     pub description: Option<String>,
     pub link: Option<LinkId>,
+    /// Subinterfaces (`GigabitEthernet0/0.10`): index of the physical port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<usize>,
+    /// Subinterfaces: VLAN set with `encapsulation dot1Q`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dot1q: Option<u16>,
     /// Physically up: cable present, right cable type, both ends enabled.
     /// Derived by the topology, never saved.
     #[serde(skip)]
@@ -66,10 +72,16 @@ impl Interface {
             admin_up,
             description: None,
             link: None,
+            parent: None,
+            dot1q: None,
             oper_up: false,
             blocking: false,
             reported: LinkReport::AdminDown,
         }
+    }
+
+    pub fn is_subinterface(&self) -> bool {
+        self.parent.is_some()
     }
 
     /// `GigabitEthernet0/1` -> `Gig0/1`, `FastEthernet0/3` -> `Fa0/3`.

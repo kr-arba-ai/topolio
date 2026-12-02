@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { DeviceView } from '../api/protocol';
+import type { DeviceView, InterfaceView } from '../api/protocol';
 import { classfulMask, DEVICE_INFO } from '../lib/devices';
 import { type ConsoleWindow as WindowState, rememberCommand, useEditor } from '../store/editor';
 import { Icon } from './Icon';
@@ -195,22 +195,31 @@ function Terminal({ device, ios }: { device: number; ios: boolean }) {
   );
 }
 
-/** A PC's IP address, subnet mask and default gateway. */
+/** A PC's IP settings: DHCP, or a static address, mask and gateway. */
 function IpConfigForm({ device }: { device: DeviceView }) {
   const edit = useEditor((s) => s.edit);
   const port = device.interfaces[0];
   const saved = { ip: port?.ip ?? '', mask: port?.mask ?? '', gateway: device.gateway ?? '' };
   const [form, setForm] = useState(saved);
-  const savedKey = `${saved.ip}|${saved.mask}|${saved.gateway}`;
+  const [useDhcp, setUseDhcp] = useState(device.dhcp);
+  const savedKey = `${saved.ip}|${saved.mask}|${saved.gateway}|${device.dhcp}`;
 
   // Show the new values when they change elsewhere (e.g. `ipconfig` in the prompt).
-  useEffect(() => setForm(saved), [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    setForm(saved);
+    setUseDhcp(device.dhcp);
+  }, [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const dirty = form.ip !== saved.ip || form.mask !== saved.mask || form.gateway !== saved.gateway;
+  const dirty = !useDhcp && (device.dhcp || form.ip !== saved.ip || form.mask !== saved.mask || form.gateway !== saved.gateway);
 
   const apply = (e: React.FormEvent) => {
     e.preventDefault();
     edit({ type: 'set_pc_ip', device: device.id, ...form });
+  };
+
+  const chooseDhcp = () => {
+    setUseDhcp(true);
+    if (!device.dhcp) edit({ type: 'use_pc_dhcp', device: device.id });
   };
 
   const field = (key: keyof typeof form, label: string, placeholder: string, extra?: Partial<React.InputHTMLAttributes<HTMLInputElement>>) => (
@@ -218,10 +227,11 @@ function IpConfigForm({ device }: { device: DeviceView }) {
       <span>{label}</span>
       <input
         className="mono"
-        value={form[key]}
-        placeholder={placeholder}
+        value={useDhcp ? saved[key] : form[key]}
+        placeholder={useDhcp ? '' : placeholder}
         spellCheck={false}
         autoComplete="off"
+        readOnly={useDhcp}
         onChange={(e) => setForm({ ...form, [key]: e.target.value.trim() })}
         {...extra}
       />
@@ -233,28 +243,74 @@ function IpConfigForm({ device }: { device: DeviceView }) {
       <p className="muted">
         {port?.name} · MAC <span className="mono">{port?.mac}</span>
       </p>
+      <div className="mode-choice" role="radiogroup" aria-label="IP 설정 방식">
+        <label>
+          <input type="radio" name={`ipmode-${device.id}`} checked={useDhcp} onChange={chooseDhcp} />
+          DHCP (자동)
+        </label>
+        <label>
+          <input type="radio" name={`ipmode-${device.id}`} checked={!useDhcp} onChange={() => setUseDhcp(false)} />
+          고정 IP (수동)
+        </label>
+      </div>
       {field('ip', 'IP 주소', '예: 192.168.1.10', {
-        autoFocus: true,
+        autoFocus: !useDhcp,
         // Like most simulators, suggest the classful mask once an address is typed.
-        onBlur: () => !form.mask && form.ip && setForm({ ...form, mask: classfulMask(form.ip) }),
+        onBlur: () => !useDhcp && !form.mask && form.ip && setForm({ ...form, mask: classfulMask(form.ip) }),
       })}
       {field('mask', '서브넷 마스크', '예: 255.255.255.0')}
       {field('gateway', '기본 게이트웨이', '비워 두면 같은 네트워크 안에서만 통신해요')}
-      <div className="form-actions">
-        <button type="submit" className="btn primary" disabled={!dirty}>
-          적용
-        </button>
-        <button type="button" className="btn" disabled={!dirty} onClick={() => setForm(saved)}>
-          되돌리기
-        </button>
-        <span className="muted">{dirty ? '적용하지 않은 변경이 있어요.' : '적용됨'}</span>
-      </div>
+      {useDhcp ? (
+        <div className="form-actions">
+          <DhcpStatus status={device.dhcp ? device.dhcp_status : 'requesting'} />
+          <button type="button" className="btn" onClick={() => edit({ type: 'use_pc_dhcp', device: device.id })}>
+            다시 요청
+          </button>
+        </div>
+      ) : (
+        <div className="form-actions">
+          <button type="submit" className="btn primary" disabled={!dirty}>
+            적용
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={!dirty}
+            onClick={() => {
+              setForm(saved);
+              setUseDhcp(device.dhcp);
+            }}
+          >
+            되돌리기
+          </button>
+          <span className="muted">{dirty ? '적용하지 않은 변경이 있어요.' : '적용됨'}</span>
+        </div>
+      )}
     </form>
   );
 }
 
+function DhcpStatus({ status }: { status: DeviceView['dhcp_status'] }) {
+  switch (status) {
+    case 'bound':
+      return <span className="state up">DHCP 요청 성공</span>;
+    case 'failed':
+      return <span className="state down">DHCP 요청 실패 · DHCP 서버에 연결되어 있는지 확인하세요</span>;
+    case 'released':
+      return <span className="muted">주소를 반납했어요 (ipconfig /release)</span>;
+    default:
+      return <span className="state blocking">DHCP 서버에 주소를 요청하는 중…</span>;
+  }
+}
+
 function InterfaceTable({ device }: { device: DeviceView }) {
   const hasIp = device.kind !== 'switch';
+  const hasVlan = device.kind === 'switch' || device.interfaces.some((i) => i.vlan !== null);
+  const vlanOf = (i: InterfaceView) => {
+    if (i.switchport) return i.switchport;
+    if (i.vlan !== null) return `802.1Q ${i.vlan}`;
+    return '—';
+  };
   return (
     <div className="iface-table">
       <p className="muted">
@@ -271,17 +327,19 @@ function InterfaceTable({ device }: { device: DeviceView }) {
           <tr>
             <th>포트</th>
             <th>상태</th>
+            {hasVlan && <th>VLAN</th>}
             {hasIp && <th>IP 주소</th>}
             <th>MAC</th>
           </tr>
         </thead>
         <tbody>
           {device.interfaces.map((i) => (
-            <tr key={i.index}>
+            <tr key={i.index} className={i.parent !== null ? 'subif' : undefined}>
               <td>{i.name}</td>
               <td>
                 <PortStatus port={i} />
               </td>
+              {hasVlan && <td className="mono">{vlanOf(i)}</td>}
               {hasIp && <td className="mono">{i.ip ? `${i.ip}/${i.prefix}` : '—'}</td>}
               <td className="mono">{i.mac}</td>
             </tr>

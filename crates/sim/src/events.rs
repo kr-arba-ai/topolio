@@ -10,6 +10,9 @@ use serde::Serialize;
 pub enum PacketKind {
     Arp,
     Icmp,
+    Dhcp,
+    /// Spanning tree BPDUs (classic STP and RSTP).
+    Stp,
 }
 
 /// One protocol layer of a packet, shown in the client's detail pane.

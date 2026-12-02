@@ -21,6 +21,8 @@ pub enum ClientMsg {
     ConsoleBreak { device: DeviceId },
     /// A PC's IP configuration form. Empty strings clear a field.
     SetPcIp { device: DeviceId, ip: String, mask: String, gateway: String },
+    /// Switch a PC to DHCP and ask for an address.
+    UsePcDhcp { device: DeviceId },
     Save,
 }
 

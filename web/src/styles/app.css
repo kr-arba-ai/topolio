@@ -1034,3 +1034,27 @@ button {
   color: var(--muted);
   font-size: 12px;
 }
+
+/* ----- VLAN / DHCP ------------------------------------------------------- */
+
+.mode-choice {
+  display: flex;
+  gap: 20px;
+  font-size: 13px;
+}
+
+.mode-choice label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.field input[readonly] {
+  background: #f1f5f9;
+  color: var(--muted);
+}
+
+.iface-table tr.subif td:first-child {
+  padding-left: 22px;
+}

@@ -1,9 +1,16 @@
-//! Router data model and packet processing (ARP, IPv4 forwarding, ICMP, ping).
-//! Its command line lives in `cli::router`.
+//! Router data model and packet processing (ARP, IPv4 forwarding, ICMP,
+//! ping, 802.1Q subinterfaces, DHCP server). Its command line lives in
+//! `cli::router`.
+//!
+//! `interfaces` holds the physical ports first, then subinterfaces
+//! (`GigabitEthernet0/0.10`). Routing works on that whole list ("layer 3
+//! interfaces"); only physical ports are cabled. [`Router::to_wire`] turns
+//! a frame sent on a subinterface into a tagged frame on its parent port.
 
 use crate::addr::{self, MacAddr};
 use crate::cli::IosShell;
 use crate::device::{Action, Timer};
+use crate::dhcp::DhcpServer;
 use crate::interface::{make_ports, Interface};
 use crate::packet::*;
 use serde::{Deserialize, Serialize};
@@ -96,6 +103,8 @@ pub struct Router {
     pub interfaces: Vec<Interface>,
     #[serde(default)]
     pub static_routes: Vec<StaticRoute>,
+    #[serde(default, skip_serializing_if = "DhcpServer::is_empty")]
+    pub dhcp: DhcpServer,
     #[serde(skip)]
     pub rt: RouterRuntime,
 }
@@ -112,6 +121,7 @@ impl Router {
             shell: IosShell::new("Router"),
             interfaces: make_ports("GigabitEthernet0/", 0..ROUTER_PORT_COUNT, false, &mut next_mac),
             static_routes: Vec::new(),
+            dhcp: DhcpServer::default(),
             rt: RouterRuntime::default(),
         }
     }
@@ -122,8 +132,94 @@ impl Router {
             .any(|i| i.oper_up && i.addr.is_some_and(|a| a.ip == ip))
     }
 
-    pub fn forget_arp_on(&mut self, iface: usize) {
-        self.rt.arp.retain(|_, e| e.iface != iface);
+    /// Forgets ARP entries learned on a port and its subinterfaces.
+    pub fn forget_arp_on(&mut self, port: usize) {
+        let gone: Vec<usize> = (0..self.interfaces.len())
+            .filter(|&i| i == port || self.interfaces[i].parent == Some(port))
+            .collect();
+        self.rt.arp.retain(|_, e| !gone.contains(&e.iface));
+    }
+
+    // ----- subinterfaces -------------------------------------------------
+
+    /// Number of physical ports (they come before the subinterfaces).
+    pub fn physical_count(&self) -> usize {
+        self.interfaces.iter().take_while(|i| !i.is_subinterface()).count()
+    }
+
+    /// Finds or creates subinterface `number` of a physical port.
+    pub fn subinterface(&mut self, parent: usize, number: u32) -> usize {
+        let name = format!("{}.{number}", self.interfaces[parent].name);
+        if let Some(i) = self.interfaces.iter().position(|i| i.name == name) {
+            return i;
+        }
+        let before: Vec<String> = self.interfaces.iter().map(|i| i.name.clone()).collect();
+        let mut sub = Interface::new(name.clone(), self.interfaces[parent].mac, true);
+        sub.parent = Some(parent);
+        self.interfaces.push(sub);
+        // Keep subinterfaces sorted by name after the physical ports.
+        let first_sub = self.physical_count();
+        self.interfaces[first_sub..].sort_by_key(|i| sub_sort_key(&i.name));
+        self.renumber(&before);
+        self.refresh_subinterfaces();
+        self.interfaces.iter().position(|i| i.name == name).unwrap_or(first_sub)
+    }
+
+    /// `no interface GigabitEthernet0/0.10`.
+    pub fn remove_subinterface(&mut self, index: usize) {
+        if !self.interfaces.get(index).is_some_and(|i| i.is_subinterface()) {
+            return;
+        }
+        let before: Vec<String> = self.interfaces.iter().map(|i| i.name.clone()).collect();
+        self.interfaces.remove(index);
+        self.static_routes.retain(|r| r.target != RouteTarget::Interface(index));
+        self.renumber(&before);
+    }
+
+    /// Re-points static routes and ARP entries after interfaces moved.
+    fn renumber(&mut self, before: &[String]) {
+        let new_index = |old: usize| before.get(old).and_then(|n| self.interfaces.iter().position(|i| &i.name == n));
+        let routes: Vec<StaticRoute> = self
+            .static_routes
+            .iter()
+            .filter_map(|r| match r.target {
+                RouteTarget::Interface(i) => new_index(i).map(|n| StaticRoute { target: RouteTarget::Interface(n), ..r.clone() }),
+                RouteTarget::NextHop(_) => Some(r.clone()),
+            })
+            .collect();
+        self.static_routes = routes;
+        self.rt.arp.clear();
+    }
+
+    /// A subinterface is up when its port is up, it is not shut down and it
+    /// has a VLAN (`encapsulation dot1Q`). Called after link changes.
+    pub fn refresh_subinterfaces(&mut self) {
+        for i in self.physical_count()..self.interfaces.len() {
+            let parent = self.interfaces[i].parent.unwrap_or(0);
+            let up = self.interfaces[parent].oper_up && self.interfaces[i].admin_up && self.interfaces[i].dot1q.is_some();
+            if !up && self.interfaces[i].oper_up {
+                self.rt.arp.retain(|_, e| e.iface != i);
+            }
+            self.interfaces[i].oper_up = up;
+        }
+    }
+
+    /// Turns `Send` actions on subinterfaces into tagged frames on their
+    /// physical port.
+    pub fn to_wire(&self, actions: Vec<Action>) -> Vec<Action> {
+        actions
+            .into_iter()
+            .map(|a| match a {
+                Action::Send { iface, mut frame } => match &self.interfaces[iface] {
+                    sub @ Interface { parent: Some(port), .. } => {
+                        frame.vlan = sub.dot1q;
+                        Action::Send { iface: *port, frame }
+                    }
+                    _ => Action::Send { iface, frame },
+                },
+                other => other,
+            })
+            .collect()
     }
 
     // ----- routing -------------------------------------------------------
@@ -205,15 +301,22 @@ impl Router {
 
     // ----- receiving -----------------------------------------------------
 
-    pub fn receive(&mut self, iface: usize, frame: Frame, now: u64) -> Vec<Action> {
+    pub fn receive(&mut self, port: usize, frame: Frame, now: u64) -> Vec<Action> {
         let mut actions = Vec::new();
-        let Some(ifc) = self.interfaces.get(iface) else { return actions };
+        // A tagged frame belongs to the subinterface of its VLAN.
+        let iface = match frame.vlan {
+            None => Some(port),
+            Some(vlan) => self.interfaces.iter().position(|i| i.parent == Some(port) && i.dot1q == Some(vlan)),
+        };
+        let Some(iface) = iface else { return actions };
+        let ifc = &self.interfaces[iface];
         if !ifc.oper_up || (frame.dst != ifc.mac && !frame.dst.is_broadcast()) {
             return actions;
         }
         match frame.payload {
             FramePayload::Arp(arp) => self.handle_arp(iface, arp, now, &mut actions),
-            FramePayload::Ipv4(pkt) => self.handle_ipv4(pkt, now, &mut actions),
+            FramePayload::Ipv4(pkt) => self.handle_ipv4(iface, pkt, now, &mut actions),
+            FramePayload::Bpdu(_) => {}
         }
         actions
     }
@@ -235,24 +338,24 @@ impl Router {
             let mac = self.interfaces[iface].mac;
             actions.push(Action::Send {
                 iface,
-                frame: Frame {
-                    src: mac,
-                    dst: arp.sender_mac,
-                    payload: FramePayload::Arp(ArpPacket {
+                frame: Frame::new(
+                    mac,
+                    arp.sender_mac,
+                    FramePayload::Arp(ArpPacket {
                         op: ArpOp::Reply,
                         sender_mac: mac,
                         sender_ip: own.ip,
                         target_mac: arp.sender_mac,
                         target_ip: arp.sender_ip,
                     }),
-                },
+                ),
             });
         }
     }
 
-    fn handle_ipv4(&mut self, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
-        if self.owns_ip(pkt.dst) {
-            self.deliver_local(pkt, now, actions);
+    fn handle_ipv4(&mut self, iface: usize, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
+        if self.owns_ip(pkt.dst) || pkt.dst == Ipv4Addr::BROADCAST {
+            self.deliver_local(iface, pkt, now, actions);
             return;
         }
         // Not for us: forward it.
@@ -267,8 +370,12 @@ impl Router {
         }
     }
 
-    fn deliver_local(&mut self, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
+    fn deliver_local(&mut self, iface: usize, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
         match pkt.payload {
+            IpPayload::Udp(UdpDatagram { dst_port: DHCP_SERVER_PORT, data: UdpData::Dhcp(msg), .. }) => {
+                self.serve_dhcp(iface, &msg, actions)
+            }
+            IpPayload::Udp(_) => {}
             IpPayload::Icmp(msg) => match msg.kind {
                 IcmpType::EchoRequest => {
                     let reply = Ipv4Packet {
@@ -291,7 +398,7 @@ impl Router {
     }
 
     fn send_icmp_error(&mut self, original: &Ipv4Packet, kind: IcmpType, actions: &mut Vec<Action>) {
-        let IpPayload::Icmp(echo) = &original.payload;
+        let IpPayload::Icmp(echo) = &original.payload else { return };
         // Never answer an ICMP error with another error.
         if echo.kind != IcmpType::EchoRequest {
             return;
@@ -314,10 +421,7 @@ impl Router {
         };
         let ifc = &self.interfaces[iface];
         if let Some(entry) = self.rt.arp.get(&next_hop) {
-            actions.push(Action::Send {
-                iface,
-                frame: Frame { src: ifc.mac, dst: entry.mac, payload: FramePayload::Ipv4(pkt) },
-            });
+            actions.push(Action::Send { iface, frame: Frame::new(ifc.mac, entry.mac, FramePayload::Ipv4(pkt)) });
             return SendOutcome::Sent;
         }
         let Some(own) = ifc.addr else { return SendOutcome::NoRoute };
@@ -325,19 +429,41 @@ impl Router {
         // is why the first ping to a new neighbour prints `.!!!!`.
         actions.push(Action::Send {
             iface,
-            frame: Frame {
-                src: ifc.mac,
-                dst: MacAddr::BROADCAST,
-                payload: FramePayload::Arp(ArpPacket {
+            frame: Frame::new(
+                ifc.mac,
+                MacAddr::BROADCAST,
+                FramePayload::Arp(ArpPacket {
                     op: ArpOp::Request,
                     sender_mac: ifc.mac,
                     sender_ip: own.ip,
                     target_mac: MacAddr::ZERO,
                     target_ip: next_hop,
                 }),
-            },
+            ),
         });
         SendOutcome::ArpPending
+    }
+
+    // ----- DHCP server ---------------------------------------------------
+
+    /// Answers a DHCP client on the interface it was heard on. Replies are
+    /// broadcast because the client has no address yet.
+    fn serve_dhcp(&mut self, iface: usize, msg: &DhcpMessage, actions: &mut Vec<Action>) {
+        let Some(own) = self.interfaces[iface].addr else { return };
+        let owned: Vec<Ipv4Addr> = self.interfaces.iter().filter_map(|i| i.addr.map(|a| a.ip)).collect();
+        let Some(reply) = self.dhcp.answer(msg, own, &|ip| owned.contains(&ip)) else { return };
+        let packet = Ipv4Packet {
+            src: own.ip,
+            dst: Ipv4Addr::BROADCAST,
+            ttl: DEFAULT_TTL,
+            payload: IpPayload::Udp(UdpDatagram {
+                src_port: DHCP_SERVER_PORT,
+                dst_port: DHCP_CLIENT_PORT,
+                data: UdpData::Dhcp(reply),
+            }),
+        };
+        let mac = self.interfaces[iface].mac;
+        actions.push(Action::Send { iface, frame: Frame::new(mac, MacAddr::BROADCAST, FramePayload::Ipv4(packet)) });
     }
 
     // ----- ping ----------------------------------------------------------
@@ -477,4 +603,10 @@ pub fn boot_banner() -> String {
          {ROUTER_PORT_COUNT} Gigabit Ethernet interfaces\n\n\n\
          Press RETURN to get started!\n\n"
     )
+}
+
+/// Sorts `Gi0/0.20` before `Gi0/0.100` and after `Gi0/0.3`.
+fn sub_sort_key(name: &str) -> (String, u32) {
+    let (base, number) = name.rsplit_once('.').unwrap_or((name, "0"));
+    (base.to_string(), number.parse().unwrap_or(0))
 }

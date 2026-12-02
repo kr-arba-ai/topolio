@@ -6,19 +6,56 @@ use std::net::Ipv4Addr;
 
 pub const ETHERTYPE_IPV4: u16 = 0x0800;
 pub const ETHERTYPE_ARP: u16 = 0x0806;
+pub const ETHERTYPE_DOT1Q: u16 = 0x8100;
 pub const DEFAULT_TTL: u8 = 255;
+pub const DHCP_SERVER_PORT: u16 = 67;
+pub const DHCP_CLIENT_PORT: u16 = 68;
 
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub src: MacAddr,
     pub dst: MacAddr,
+    /// 802.1Q VLAN tag. Only set on trunk links.
+    pub vlan: Option<u16>,
     pub payload: FramePayload,
+}
+
+impl Frame {
+    /// An untagged frame.
+    pub fn new(src: MacAddr, dst: MacAddr, payload: FramePayload) -> Self {
+        Frame { src, dst, vlan: None, payload }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum FramePayload {
     Arp(ArpPacket),
     Ipv4(Ipv4Packet),
+    /// Spanning tree bridge protocol data unit (802.3 + LLC, not EtherType).
+    Bpdu(Bpdu),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BpduRole {
+    Root,
+    Designated,
+    Alternate,
+}
+
+/// A spanning tree hello. `rstp` selects the RSTP format (version 2,
+/// with port role and state flags) over classic 802.1D (version 0).
+#[derive(Clone, Debug)]
+pub struct Bpdu {
+    pub rstp: bool,
+    pub root_priority: u16,
+    pub root: MacAddr,
+    pub root_cost: u32,
+    pub bridge_priority: u16,
+    pub bridge: MacAddr,
+    /// Port number on the sending bridge (priority 128).
+    pub port: u16,
+    pub role: BpduRole,
+    pub forwarding: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +84,68 @@ pub struct Ipv4Packet {
 #[derive(Clone, Debug)]
 pub enum IpPayload {
     Icmp(IcmpMessage),
+    Udp(UdpDatagram),
+}
+
+#[derive(Clone, Debug)]
+pub struct UdpDatagram {
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub data: UdpData,
+}
+
+#[derive(Clone, Debug)]
+pub enum UdpData {
+    Dhcp(DhcpMessage),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DhcpOp {
+    Discover,
+    Offer,
+    Request,
+    Ack,
+    Nak,
+}
+
+impl DhcpOp {
+    pub fn label(self) -> &'static str {
+        match self {
+            DhcpOp::Discover => "DHCPDISCOVER",
+            DhcpOp::Offer => "DHCPOFFER",
+            DhcpOp::Request => "DHCPREQUEST",
+            DhcpOp::Ack => "DHCPACK",
+            DhcpOp::Nak => "DHCPNAK",
+        }
+    }
+
+    fn number(self) -> u8 {
+        match self {
+            DhcpOp::Discover => 1,
+            DhcpOp::Offer => 2,
+            DhcpOp::Request => 3,
+            DhcpOp::Ack => 5,
+            DhcpOp::Nak => 6,
+        }
+    }
+}
+
+/// The DHCP fields the simulation uses (a real message has many more).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DhcpMessage {
+    pub op: DhcpOp,
+    /// Transaction id chosen by the client.
+    pub xid: u32,
+    pub client_mac: MacAddr,
+    /// Address offered / assigned to the client ("yiaddr").
+    pub your_ip: Ipv4Addr,
+    /// Option 54: the server that made the offer.
+    pub server: Option<Ipv4Addr>,
+    /// Option 50: the address the client asks for.
+    pub requested: Option<Ipv4Addr>,
+    pub mask: Option<Ipv4Addr>,
+    pub router: Option<Ipv4Addr>,
+    pub dns: Option<Ipv4Addr>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,22 +190,26 @@ impl Frame {
     pub fn kind(&self) -> PacketKind {
         match &self.payload {
             FramePayload::Arp(_) => PacketKind::Arp,
+            FramePayload::Bpdu(_) => PacketKind::Stp,
             FramePayload::Ipv4(p) => match p.payload {
                 IpPayload::Icmp(_) => PacketKind::Icmp,
+                IpPayload::Udp(UdpDatagram { data: UdpData::Dhcp(_), .. }) => PacketKind::Dhcp,
             },
         }
     }
 
-    pub fn ethertype(&self) -> u16 {
+    /// EtherType of the payload (BPDUs have none: they use 802.3 + LLC).
+    pub fn ethertype(&self) -> Option<u16> {
         match self.payload {
-            FramePayload::Arp(_) => ETHERTYPE_ARP,
-            FramePayload::Ipv4(_) => ETHERTYPE_IPV4,
+            FramePayload::Arp(_) => Some(ETHERTYPE_ARP),
+            FramePayload::Ipv4(_) => Some(ETHERTYPE_IPV4),
+            FramePayload::Bpdu(_) => None,
         }
     }
 
     /// One-line description for the event list.
     pub fn summary(&self) -> String {
-        match &self.payload {
+        let text = match &self.payload {
             FramePayload::Arp(a) => match a.op {
                 ArpOp::Request => format!("Who has {}? Tell {}", a.target_ip, a.sender_ip),
                 ArpOp::Reply => format!("{} is at {}", a.sender_ip, a.sender_mac),
@@ -115,16 +218,47 @@ impl Frame {
                 IpPayload::Icmp(m) => {
                     format!("{} {} → {} (seq {})", m.kind.label(), p.src, p.dst, m.seq)
                 }
+                IpPayload::Udp(UdpDatagram { data: UdpData::Dhcp(d), .. }) => match d.op {
+                    DhcpOp::Discover | DhcpOp::Request => {
+                        format!("{} from {} (xid 0x{:08X})", d.op.label(), d.client_mac, d.xid)
+                    }
+                    _ => format!("{} {} for {}", d.op.label(), d.your_ip, d.client_mac),
+                },
             },
+            FramePayload::Bpdu(b) => format!(
+                "{} root {} cost {}, {} port 128.{}",
+                if b.rstp { "RSTP" } else { "STP" },
+                b.root,
+                b.root_cost,
+                match b.role {
+                    BpduRole::Root => "root",
+                    BpduRole::Designated => "designated",
+                    BpduRole::Alternate => "alternate",
+                },
+                b.port
+            ),
+        };
+        match self.vlan {
+            Some(v) => format!("[VLAN {v}] {text}"),
+            None => text,
         }
     }
 
     /// Layer-by-layer breakdown for the detail pane.
     pub fn layers(&self) -> Vec<Layer> {
-        let mut layers = vec![Layer::new("Ethernet II")
+        let ethernet = Layer::new(if self.ethertype().is_some() { "Ethernet II" } else { "Ethernet 802.3" })
             .field("Destination MAC", self.dst)
-            .field("Source MAC", self.src)
-            .field("EtherType", format!("0x{:04X}", self.ethertype()))];
+            .field("Source MAC", self.src);
+        let hex = |t: u16| format!("0x{t:04X}");
+        let mut layers = vec![match (self.vlan, self.ethertype()) {
+            (Some(_), _) => ethernet.field("EtherType", format!("{} (802.1Q)", hex(ETHERTYPE_DOT1Q))),
+            (None, Some(t)) => ethernet.field("EtherType", hex(t)),
+            (None, None) => ethernet,
+        }];
+        if let Some(vlan) = self.vlan {
+            let inner = self.ethertype().map(hex).unwrap_or_default();
+            layers.push(Layer::new("802.1Q").field("Priority", 0).field("VLAN ID", vlan).field("EtherType", inner));
+        }
 
         match &self.payload {
             FramePayload::Arp(a) => layers.push(
@@ -142,12 +276,16 @@ impl Frame {
                     .field("Target IP", a.target_ip),
             ),
             FramePayload::Ipv4(p) => {
+                let protocol = match p.payload {
+                    IpPayload::Icmp(_) => "ICMP (1)",
+                    IpPayload::Udp(_) => "UDP (17)",
+                };
                 layers.push(
                     Layer::new("IPv4")
                         .field("Source", p.src)
                         .field("Destination", p.dst)
                         .field("TTL", p.ttl)
-                        .field("Protocol", "ICMP (1)"),
+                        .field("Protocol", protocol),
                 );
                 match &p.payload {
                     IpPayload::Icmp(m) => layers.push(
@@ -156,7 +294,55 @@ impl Frame {
                             .field("Identifier", m.id)
                             .field("Sequence", m.seq),
                     ),
+                    IpPayload::Udp(u) => {
+                        layers.push(Layer::new("UDP").field("Source port", u.src_port).field("Destination port", u.dst_port));
+                        let UdpData::Dhcp(d) = &u.data;
+                        let opt = |ip: Option<Ipv4Addr>| ip.map(|i| i.to_string()).unwrap_or_else(|| "-".into());
+                        layers.push(
+                            Layer::new("DHCP")
+                                .field("Message type", format!("{} ({})", d.op.label(), d.op.number()))
+                                .field("Transaction ID", format!("0x{:08X}", d.xid))
+                                .field("Client MAC", d.client_mac)
+                                .field("Your IP", d.your_ip)
+                                .field("Server identifier", opt(d.server))
+                                .field("Requested IP", opt(d.requested))
+                                .field("Subnet mask", opt(d.mask))
+                                .field("Router", opt(d.router))
+                                .field("DNS server", opt(d.dns)),
+                        );
+                    }
                 }
+            }
+            FramePayload::Bpdu(b) => {
+                layers.push(
+                    Layer::new("LLC")
+                        .field("DSAP", "0x42 (Spanning Tree)")
+                        .field("SSAP", "0x42 (Spanning Tree)")
+                        .field("Control", "0x03"),
+                );
+                let id = |prio: u16, mac: MacAddr| format!("{prio} / {mac}");
+                let mut stp = Layer::new(if b.rstp { "RSTP" } else { "STP" })
+                    .field("Protocol version", if b.rstp { "2 (Rapid Spanning Tree)" } else { "0 (Spanning Tree)" })
+                    .field("BPDU type", if b.rstp { "0x02 (RST)" } else { "0x00 (Configuration)" });
+                if b.rstp {
+                    let role = match b.role {
+                        BpduRole::Root => "Root",
+                        BpduRole::Designated => "Designated",
+                        BpduRole::Alternate => "Alternate/Backup",
+                    };
+                    let state = if b.forwarding { "Learning, Forwarding" } else { "Discarding" };
+                    stp = stp.field("Flags", format!("Port role: {role}, {state}"));
+                }
+                layers.push(
+                    stp.field("Root identifier", id(b.root_priority, b.root))
+                        .field("Root path cost", b.root_cost)
+                        .field("Bridge identifier", id(b.bridge_priority, b.bridge))
+                        .field("Port identifier", format!("128.{}", b.port))
+                        .field("Message age", 0)
+                        .field("Max age", 20)
+                        .field("Hello time", 2)
+                        .field("Forward delay", 15),
+                );
             }
         }
         layers

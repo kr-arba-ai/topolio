@@ -1,5 +1,6 @@
 import { useEditor } from '../store/editor';
 import { Icon } from './Icon';
+import { SettingsButton } from './SettingsPanel';
 
 const STATUS_LABEL = { connecting: '연결 중', open: '연결됨', closed: '연결 끊김' } as const;
 
@@ -32,6 +33,7 @@ export function TopBar() {
         <Icon name="save" size={18} />
         저장
       </button>
+      <SettingsButton />
       {user && (
         <span className="user" title={user.display_name}>
           <Icon name="account_circle" size={24} />

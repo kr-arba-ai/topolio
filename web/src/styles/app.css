@@ -212,6 +212,14 @@ button {
   fill: var(--grid);
 }
 
+.grid-dot.snap {
+  fill: #c9d2e3;
+}
+
+.node.dragging {
+  opacity: 0.85;
+}
+
 .node {
   cursor: pointer;
 }
@@ -328,6 +336,20 @@ button {
 
 .tool-btn:hover {
   background: var(--surface-2);
+}
+
+.tool-sep {
+  height: 1px;
+  margin: 2px 4px;
+  background: var(--line);
+}
+
+.tool-btn:focus-visible,
+.icon-btn:focus-visible,
+.palette-item:focus-visible,
+.chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .tool-btn.active {
@@ -845,4 +867,91 @@ button {
   background: #1d2433;
   color: #fff;
   box-shadow: var(--shadow);
+}
+
+/* ----- settings --------------------------------------------------------- */
+
+.settings {
+  position: relative;
+}
+
+.icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.settings-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 1500;
+  width: 300px;
+  padding: 14px 16px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+
+.settings-panel h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid #f0f2f5;
+}
+
+.setting label {
+  font-size: 13px;
+}
+
+.setting-hint {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.setting-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.setting-control input[type='range'] {
+  width: 120px;
+  accent-color: var(--accent);
+}
+
+.setting-control .value {
+  width: 42px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.setting select {
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+}
+
+.switch input:focus-visible + .track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.btn-quiet {
+  margin-top: 12px;
+  border-color: var(--line);
+  color: var(--muted);
+  font-size: 12px;
 }

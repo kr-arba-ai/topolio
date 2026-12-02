@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { DeviceId, PacketEvent } from '../api/protocol';
-import { lerp, type Point } from '../lib/geometry';
+import type { DeviceId, LinkId, PacketEvent } from '../api/protocol';
+import { lerp, type Point, shiftPair } from '../lib/geometry';
 import { kindColor } from '../lib/packets';
 import { useEditor } from '../store/editor';
+import { useSettings } from '../store/settings';
 
 interface Flight {
   event: PacketEvent;
@@ -13,7 +14,8 @@ interface Flight {
  * Envelopes travelling along cables. Only this layer re-renders every
  * animation frame; it listens to the store for newly arrived packets.
  */
-export function PacketLayer({ positions }: { positions: Map<DeviceId, Point> }) {
+export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, Point>; offsets: Map<LinkId, number> }) {
+  const links = useEditor((s) => s.topology?.links);
   const [flights, setFlights] = useState<Flight[]>([]);
   const [now, setNow] = useState(() => performance.now());
   const frame = useRef<number | undefined>(undefined);
@@ -22,7 +24,7 @@ export function PacketLayer({ positions }: { positions: Map<DeviceId, Point> }) 
   useEffect(
     () =>
       useEditor.subscribe((state, prev) => {
-        if (state.events === prev.events || !state.animate) return;
+        if (state.events === prev.events || !useSettings.getState().animate) return;
         const lastSeen = prev.events.at(-1)?.id ?? 0;
         const fresh = state.events.filter((e) => e.id > lastSeen && !state.hiddenKinds.includes(e.kind));
         if (fresh.length === 0) return;
@@ -33,7 +35,7 @@ export function PacketLayer({ positions }: { positions: Map<DeviceId, Point> }) 
   );
 
   // Clear flights when animation is switched off.
-  const animate = useEditor((s) => s.animate);
+  const animate = useSettings((s) => s.animate);
   useEffect(() => {
     if (!animate) setFlights([]);
   }, [animate]);
@@ -54,9 +56,13 @@ export function PacketLayer({ positions }: { positions: Map<DeviceId, Point> }) 
   return (
     <g pointerEvents="none">
       {flights.map(({ event, startedAt }) => {
-        const from = positions.get(event.from_device);
-        const to = positions.get(event.to_device);
-        if (!from || !to) return null;
+        const link = links?.find((l) => l.id === event.link);
+        const pa = link && positions.get(link.a.device);
+        const pb = link && positions.get(link.b.device);
+        if (!link || !pa || !pb) return null;
+        // Follow the cable as drawn (parallel cables are shifted sideways).
+        const [a, b] = shiftPair(pa, pb, offsets.get(link.id) ?? 0);
+        const [from, to] = event.from_device === link.a.device ? [a, b] : [b, a];
         const t = Math.min(1, Math.max(0, (now - startedAt) / event.duration_ms));
         const p = lerp(from, to, t);
         return <Envelope key={event.id} at={p} color={kindColor(event.kind)} />;

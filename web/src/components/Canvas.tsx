@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DeviceView, LinkView } from '../api/protocol';
-import { along, alongOffset, type Point, svgPoint } from '../lib/geometry';
+import { along, alongOffset, type Point, shiftPair, svgPoint } from '../lib/geometry';
+import { linkOffsets } from '../lib/links';
 import { useEditor } from '../store/editor';
+import { snap, useSettings } from '../store/settings';
 import { Icon } from './Icon';
 import { InterfaceMenu } from './InterfaceMenu';
 import { PacketLayer } from './PacketLayer';
 
-const NODE = 64; // device tile size
 const DRAG_THRESHOLD = 3;
 export const DEVICE_DRAG_TYPE = 'application/x-netsim-device';
 
@@ -33,8 +34,12 @@ export function Canvas() {
   const topology = useEditor((s) => s.topology);
   const tool = useEditor((s) => s.tool);
   const selection = useEditor((s) => s.selection);
-  const showPortLabels = useEditor((s) => s.showPortLabels);
-  const { edit, setTool, select, openConsole, togglePortLabels } = useEditor.getState();
+  const { edit, moveDevice, setTool, select, openConsole } = useEditor.getState();
+  const nodeSize = useSettings((s) => s.nodeSize);
+  const showPortLabels = useSettings((s) => s.showPortLabels);
+  const snapToGrid = useSettings((s) => s.snapToGrid);
+  const gridSize = useSettings((s) => s.gridSize);
+  const updateSettings = useSettings((s) => s.update);
 
   const [drag, setDrag] = useState<Drag | null>(null);
   const [mouse, setMouse] = useState<Point | null>(null);
@@ -42,15 +47,16 @@ export function Canvas() {
 
   const devices = topology?.devices ?? [];
   const links = topology?.links ?? [];
+  const offsets = linkOffsets(links);
 
   const position = (d: DeviceView): Point => (drag?.id === d.id ? drag.pos : { x: d.x, y: d.y });
   const positions = new Map(devices.map((d) => [d.id, position(d)]));
 
-  // Esc cancels the current tool, Delete removes the selection.
+  // Keyboard: Esc cancels the tool, Delete removes the selection, G toggles grid snap.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const typing = (e.target as HTMLElement).closest('input, textarea');
-      if (typing) return;
+      const typing = (e.target as HTMLElement).closest('input, textarea, select');
+      if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
       const s = useEditor.getState();
       if (e.key === 'Escape') {
         setMenu(null);
@@ -59,6 +65,9 @@ export function Canvas() {
         if (s.selection.kind === 'device') s.edit({ type: 'delete_device', id: s.selection.id });
         else s.edit({ type: 'delete_link', id: s.selection.id });
         s.select(null);
+      } else if (e.key.toLowerCase() === 'g') {
+        const settings = useSettings.getState();
+        settings.update({ snapToGrid: !settings.snapToGrid });
       }
     };
     window.addEventListener('keydown', onKey);
@@ -66,13 +75,14 @@ export function Canvas() {
   }, []);
 
   const toSvg = (e: { clientX: number; clientY: number }) => svgPoint(svgRef.current!, e.clientX, e.clientY);
+  const snapped = (p: Point): Point => ({ x: snap(p.x), y: snap(p.y) });
 
   // ----- background ------------------------------------------------------
 
   const onBackgroundClick = (e: React.MouseEvent) => {
     setMenu(null);
     if (tool.kind === 'place') {
-      const p = toSvg(e);
+      const p = snapped(toSvg(e));
       edit({ type: 'add_device', kind: tool.device, x: p.x, y: p.y });
       if (!e.ctrlKey) setTool({ kind: 'select' }); // hold Ctrl to place several
     } else if (tool.kind === 'select') {
@@ -85,11 +95,12 @@ export function Canvas() {
     if (tool.kind === 'cable' && tool.from) setMouse(p);
     if (!drag) return;
     const moved = drag.moved || Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) > DRAG_THRESHOLD;
-    setDrag({ ...drag, moved, pos: { x: p.x - drag.offset.x, y: p.y - drag.offset.y } });
+    if (!moved) return;
+    setDrag({ ...drag, moved, pos: snapped({ x: p.x - drag.offset.x, y: p.y - drag.offset.y }) });
   };
 
   const onMouseUp = () => {
-    if (drag?.moved) edit({ type: 'move_device', id: drag.id, x: drag.pos.x, y: drag.pos.y });
+    if (drag?.moved) moveDevice(drag.id, drag.pos.x, drag.pos.y);
     setDrag(null);
   };
 
@@ -97,7 +108,7 @@ export function Canvas() {
     const kind = e.dataTransfer.getData(DEVICE_DRAG_TYPE);
     if (kind !== 'router') return;
     e.preventDefault();
-    const p = toSvg(e);
+    const p = snapped(toSvg(e));
     edit({ type: 'add_device', kind, x: p.x, y: p.y });
   };
 
@@ -106,7 +117,13 @@ export function Canvas() {
   const onDeviceMouseDown = (e: React.MouseEvent, d: DeviceView) => {
     if (tool.kind !== 'select' || e.button !== 0) return;
     const p = toSvg(e);
-    setDrag({ id: d.id, start: { x: e.clientX, y: e.clientY }, offset: { x: p.x - d.x, y: p.y - d.y }, pos: { x: d.x, y: d.y }, moved: false });
+    setDrag({
+      id: d.id,
+      start: { x: e.clientX, y: e.clientY },
+      offset: { x: p.x - d.x, y: p.y - d.y },
+      pos: { x: d.x, y: d.y },
+      moved: false,
+    });
   };
 
   const onDeviceClick = (e: React.MouseEvent, d: DeviceView) => {
@@ -148,6 +165,10 @@ export function Canvas() {
   // ----- render ------------------------------------------------------------
 
   const rubberFrom = tool.kind === 'cable' && tool.from ? positions.get(tool.from.device) : undefined;
+  const half = nodeSize / 2;
+  // Port dots sit just outside the tile, labels a bit further out.
+  const dotDistance = half + 12;
+  const labelDistance = half + 34;
 
   return (
     <div className={`canvas-wrap tool-${tool.kind}`}>
@@ -167,17 +188,19 @@ export function Canvas() {
         }}
       >
         <defs>
-          <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
-            <circle cx="1" cy="1" r="1" className="grid-dot" />
+          <pattern id="grid" width={gridSize} height={gridSize} patternUnits="userSpaceOnUse">
+            <circle cx="0" cy="0" r={snapToGrid ? 1.5 : 1} className={`grid-dot ${snapToGrid ? 'snap' : ''}`} />
           </pattern>
         </defs>
         <rect width="100%" height="100%" fill="url(#grid)" />
 
         <g>
           {links.map((l) => {
-            const a = positions.get(l.a.device);
-            const b = positions.get(l.b.device);
-            if (!a || !b) return null;
+            const pa = positions.get(l.a.device);
+            const pb = positions.get(l.b.device);
+            if (!pa || !pb) return null;
+            // Parallel cables between the same two devices are spread apart.
+            const [a, b] = shiftPair(pa, pb, offsets.get(l.id) ?? 0);
             const selected = selection?.kind === 'link' && selection.id === l.id;
             return (
               <g key={l.id} className={`link ${selected ? 'selected' : ''}`} onClick={(e) => onLinkClick(e, l)}>
@@ -189,8 +212,8 @@ export function Canvas() {
                   x2={b.x}
                   y2={b.y}
                 />
-                <PortEnd at={a} toward={b} up={l.a.up} label={showPortLabels ? l.a.short_name : null} />
-                <PortEnd at={b} toward={a} up={l.b.up} label={showPortLabels ? l.b.short_name : null} />
+                <PortEnd at={a} toward={b} up={l.a.up} label={showPortLabels ? l.a.short_name : null} dot={dotDistance} text={labelDistance} />
+                <PortEnd at={b} toward={a} up={l.b.up} label={showPortLabels ? l.b.short_name : null} dot={dotDistance} text={labelDistance} />
               </g>
             );
           })}
@@ -213,7 +236,7 @@ export function Canvas() {
             return (
               <g
                 key={d.id}
-                className={`node ${selected ? 'selected' : ''}`}
+                className={`node ${selected ? 'selected' : ''} ${drag?.id === d.id && drag.moved ? 'dragging' : ''}`}
                 transform={`translate(${p.x} ${p.y})`}
                 onMouseDown={(e) => onDeviceMouseDown(e, d)}
                 onClick={(e) => onDeviceClick(e, d)}
@@ -223,11 +246,11 @@ export function Canvas() {
                 }}
               >
                 <title>{`${d.name} (${d.model})\nhostname: ${d.hostname}`}</title>
-                <rect className="node-tile" x={-NODE / 2} y={-NODE / 2} width={NODE} height={NODE} rx={14} />
-                <text className="node-icon" x={0} y={1}>
+                <rect className="node-tile" x={-half} y={-half} width={nodeSize} height={nodeSize} rx={nodeSize * 0.22} />
+                <text className="node-icon" x={0} y={1} style={{ fontSize: nodeSize * 0.62 }}>
                   router
                 </text>
-                <text className="node-label" x={0} y={NODE / 2 + 18}>
+                <text className="node-label" x={0} y={half + 18}>
                   {d.name}
                 </text>
               </g>
@@ -235,13 +258,15 @@ export function Canvas() {
           })}
         </g>
 
-        <PacketLayer positions={positions} />
+        <PacketLayer positions={positions} offsets={offsets} />
       </svg>
 
-      <div className="canvas-tools">
+      <div className="canvas-tools" role="toolbar" aria-label="캔버스 도구">
         <ToolButton icon="arrow_selector_tool" label="선택 (Esc)" active={tool.kind === 'select'} onClick={() => setTool({ kind: 'select' })} />
         <ToolButton icon="delete" label="삭제" active={tool.kind === 'delete'} onClick={() => setTool({ kind: 'delete' })} />
-        <ToolButton icon="label" label="포트 이름 표시" active={showPortLabels} onClick={togglePortLabels} />
+        <div className="tool-sep" />
+        <ToolButton icon="grid_4x4" label="격자에 맞추기 (G)" active={snapToGrid} toggle onClick={() => updateSettings({ snapToGrid: !snapToGrid })} />
+        <ToolButton icon="label" label="포트 이름 표시" active={showPortLabels} toggle onClick={() => updateSettings({ showPortLabels: !showPortLabels })} />
       </div>
 
       <div className="hint">{hintFor(tool, devices)}</div>
@@ -253,37 +278,36 @@ export function Canvas() {
         </div>
       )}
 
-      {menu && (
-        <InterfaceMenu
-          device={menu.device}
-          at={menu.screen}
-          onPick={onPickInterface}
-          onClose={() => setMenu(null)}
-        />
-      )}
+      {menu && <InterfaceMenu device={menu.device} at={menu.screen} onPick={onPickInterface} onClose={() => setMenu(null)} />}
     </div>
   );
 }
 
 /** Link-status dot and port name near one end of a cable. */
-function PortEnd({ at, toward, up, label }: { at: Point; toward: Point; up: boolean; label: string | null }) {
-  const dot = along(at, toward, 44);
-  const text = alongOffset(at, toward, 66, -12);
+function PortEnd(props: { at: Point; toward: Point; up: boolean; label: string | null; dot: number; text: number }) {
+  const dot = along(props.at, props.toward, props.dot);
+  const text = alongOffset(props.at, props.toward, props.text, -12);
   return (
     <>
-      <circle className={`port-dot ${up ? 'up' : 'down'}`} cx={dot.x} cy={dot.y} r={5} />
-      {label && (
+      <circle className={`port-dot ${props.up ? 'up' : 'down'}`} cx={dot.x} cy={dot.y} r={5} />
+      {props.label && (
         <text className="port-label" x={text.x} y={text.y}>
-          {label}
+          {props.label}
         </text>
       )}
     </>
   );
 }
 
-function ToolButton(props: { icon: string; label: string; active: boolean; onClick: () => void }) {
+function ToolButton(props: { icon: string; label: string; active: boolean; toggle?: boolean; onClick: () => void }) {
   return (
-    <button className={`tool-btn ${props.active ? 'active' : ''}`} title={props.label} onClick={props.onClick}>
+    <button
+      className={`tool-btn ${props.active ? 'active' : ''}`}
+      title={props.label}
+      aria-label={props.label}
+      aria-pressed={props.toggle ? props.active : undefined}
+      onClick={props.onClick}
+    >
       <Icon name={props.icon} />
     </button>
   );
@@ -301,6 +325,6 @@ function hintFor(tool: ReturnType<typeof useEditor.getState>['tool'], devices: D
     case 'delete':
       return '지울 장치나 케이블을 클릭하세요.';
     case 'select':
-      return '장치를 더블클릭하면 CLI가 열려요. 끌어서 옮기고, Delete 키로 지울 수 있어요.';
+      return '장치를 더블클릭하면 CLI가 열려요. 끌어서 옮기고, Delete 키로 지울 수 있어요. G: 격자 맞춤';
   }
 }

@@ -68,12 +68,10 @@ interface EditorState {
 
   tool: Tool;
   selection: Selection;
-  showPortLabels: boolean;
 
   events: PacketEvent[];
   /** Packet kinds hidden from the list and the animation. */
   hiddenKinds: string[];
-  animate: boolean;
   selectedEventId: number | null;
 
   consoles: Record<DeviceId, ConsoleData>;
@@ -86,12 +84,12 @@ interface EditorState {
   receive: (msg: ServerMsg) => void;
   setStatus: (s: ConnectionStatus) => void;
   edit: (msg: ClientMsg) => void;
+  /** Moves a device locally right away, then tells the server. */
+  moveDevice: (id: DeviceId, x: number, y: number) => void;
   setTool: (tool: Tool) => void;
   select: (s: Selection) => void;
-  togglePortLabels: () => void;
   toggleKind: (kind: string) => void;
   showAllKinds: () => void;
-  setAnimate: (on: boolean) => void;
   clearEvents: () => void;
   selectEvent: (id: number | null) => void;
   openConsole: (device: DeviceId) => void;
@@ -115,11 +113,9 @@ export const useEditor = create<EditorState>()((set, get) => ({
 
   tool: { kind: 'select' },
   selection: null,
-  showPortLabels: savedPref('netsim.portLabels', true),
 
   events: [],
   hiddenKinds: savedPref<string[]>('netsim.hiddenKinds', []),
-  animate: savedPref('netsim.animate', true),
   selectedEventId: null,
 
   consoles: {},
@@ -184,14 +180,19 @@ export const useEditor = create<EditorState>()((set, get) => ({
     set({ saveState: 'unsaved' });
   },
 
+  moveDevice: (id, x, y) => {
+    // Update our copy first so the node doesn't jump back to its old spot
+    // while the server's snapshot is on its way.
+    const topology = get().topology;
+    if (topology) {
+      const devices = topology.devices.map((d) => (d.id === id ? { ...d, x, y } : d));
+      set({ topology: { ...topology, devices } });
+    }
+    get().edit({ type: 'move_device', id, x, y });
+  },
+
   setTool: (tool) => set({ tool }),
   select: (selection) => set({ selection }),
-
-  togglePortLabels: () => {
-    const showPortLabels = !get().showPortLabels;
-    savePref('netsim.portLabels', showPortLabels);
-    set({ showPortLabels });
-  },
 
   toggleKind: (kind) => {
     const hidden = get().hiddenKinds;
@@ -203,11 +204,6 @@ export const useEditor = create<EditorState>()((set, get) => ({
   showAllKinds: () => {
     savePref('netsim.hiddenKinds', []);
     set({ hiddenKinds: [] });
-  },
-
-  setAnimate: (animate) => {
-    savePref('netsim.animate', animate);
-    set({ animate });
   },
 
   clearEvents: () => set({ events: [], selectedEventId: null }),

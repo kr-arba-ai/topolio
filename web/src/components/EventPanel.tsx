@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { formatTime, kindColor } from '../lib/packets';
 import { KNOWN_PACKET_KINDS, useEditor } from '../store/editor';
+import { useSettings } from '../store/settings';
 import { Icon } from './Icon';
 
 /**
@@ -10,10 +11,11 @@ import { Icon } from './Icon';
 export function EventPanel() {
   const events = useEditor((s) => s.events);
   const hiddenKinds = useEditor((s) => s.hiddenKinds);
-  const animate = useEditor((s) => s.animate);
+  const animate = useSettings((s) => s.animate);
+  const updateSettings = useSettings((s) => s.update);
   const selectedId = useEditor((s) => s.selectedEventId);
   const topology = useEditor((s) => s.topology);
-  const { toggleKind, showAllKinds, setAnimate, clearEvents, selectEvent } = useEditor.getState();
+  const { toggleKind, showAllKinds, clearEvents, selectEvent } = useEditor.getState();
 
   const names = useMemo(() => new Map(topology?.devices.map((d) => [d.id, d.name]) ?? []), [topology]);
   const kinds = useMemo(() => {
@@ -41,7 +43,7 @@ export function EventPanel() {
           <span className="count">{visible.length}</span>
         </h2>
         <label className="switch" title="케이블 위로 패킷이 움직이는 애니메이션">
-          <input type="checkbox" checked={animate} onChange={(e) => setAnimate(e.target.checked)} />
+          <input type="checkbox" checked={animate} onChange={(e) => updateSettings({ animate: e.target.checked })} />
           <span className="track" />
           애니메이션
         </label>

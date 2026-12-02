@@ -29,3 +29,15 @@ export function svgPoint(svg: SVGSVGElement, clientX: number, clientY: number): 
   const rect = svg.getBoundingClientRect();
   return { x: clientX - rect.left, y: clientY - rect.top };
 }
+
+/** Moves both ends of a segment sideways by `offset` px. */
+export function shiftPair(a: Point, b: Point, offset: number): [Point, Point] {
+  if (offset === 0) return [a, b];
+  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const nx = (-(b.y - a.y) / len) * offset;
+  const ny = ((b.x - a.x) / len) * offset;
+  return [
+    { x: a.x + nx, y: a.y + ny },
+    { x: b.x + nx, y: b.y + ny },
+  ];
+}

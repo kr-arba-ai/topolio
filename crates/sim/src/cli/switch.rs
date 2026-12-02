@@ -7,7 +7,7 @@ use super::{CliMode, IosDevice, IosShell, Platform};
 use crate::device::Action;
 use crate::interface::Interface;
 use crate::switch::{
-    PortMode, PortRole, StpMode, Switch, BRIDGE_PRIORITY, DEFAULT_VLAN, FAST_PORT_COUNT, GIGABIT_PORT_COUNT,
+    PortMode, PortRole, PortState, StpMode, Switch, BRIDGE_PRIORITY, DEFAULT_VLAN, FAST_PORT_COUNT, GIGABIT_PORT_COUNT,
     SWITCH_MODEL,
 };
 use std::fmt::Write;
@@ -35,7 +35,7 @@ impl IosDevice for Switch {
         match cmd {
             Cmd::ShowMacAddressTable => say(actions, self.show_mac_address_table(now)),
             Cmd::ClearMacAddressTable => self.rt.mac_table.clear(),
-            Cmd::ShowSpanningTree => say(actions, self.show_spanning_tree()),
+            Cmd::ShowSpanningTree => say(actions, self.show_spanning_tree(now)),
             Cmd::ShowVlanBrief => say(actions, self.show_vlan_brief()),
             Cmd::ShowInterfacesTrunk => say(actions, self.show_interfaces_trunk()),
 
@@ -214,7 +214,7 @@ impl Switch {
 
     /// One tree is computed for all VLANs (like a common spanning tree), but
     /// it is listed per VLAN the way PVST shows it.
-    fn show_spanning_tree(&self) -> String {
+    fn show_spanning_tree(&self, now: u64) -> String {
         let stp = &self.rt.stp;
         let protocol = match self.stp_mode {
             StpMode::Pvst => "ieee",
@@ -250,10 +250,16 @@ impl Switch {
             out.push_str("Interface        Role Sts Cost      Prio.Nbr Type\n");
             out.push_str("---------------- ---- --- --------- -------- --------------------------------\n");
             for p in ports {
-                let (role, state) = match stp.roles[p] {
-                    Some(PortRole::Root) => ("Root", "FWD"),
-                    Some(PortRole::Designated) => ("Desg", "FWD"),
-                    _ => ("Altn", "BLK"),
+                let role = match stp.roles[p] {
+                    Some(PortRole::Root) => "Root",
+                    Some(PortRole::Designated) => "Desg",
+                    _ => "Altn",
+                };
+                let state = match self.port_state(p, now) {
+                    PortState::Blocking => "BLK",
+                    PortState::Listening => "LIS",
+                    PortState::Learning => "LRN",
+                    PortState::Forwarding => "FWD",
                 };
                 let name = self.interfaces[p].table_name();
                 let _ = writeln!(out, "{name:<17}{role:<5}{state:<4}{:<10}128.{:<4} P2p", self.port_cost(p), p + 1);

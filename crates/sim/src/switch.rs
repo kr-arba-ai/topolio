@@ -25,6 +25,11 @@ pub const GIGABIT_PORT_COUNT: usize = 2;
 pub const MAC_AGING_MS: u64 = 300_000;
 /// Spanning tree hello time.
 pub const HELLO_MS: u64 = 2000;
+/// Classic STP (pvst): a port spends this long listening, then the same
+/// again learning, before it forwards. RSTP skips it.
+pub const FORWARD_DELAY_MS: u64 = 15_000;
+/// How long a topology change is announced (two hello times).
+pub const TC_WHILE_MS: u64 = 2 * HELLO_MS;
 pub const DEFAULT_VLAN: u16 = 1;
 /// Spanning tree priority of every switch: default 32768 plus the VLAN id.
 pub const BRIDGE_PRIORITY: u16 = 32769;
@@ -120,6 +125,20 @@ pub struct SwitchRuntime {
     /// Learned addresses per (VLAN, MAC).
     pub mac_table: BTreeMap<(u16, MacAddr), MacEntry>,
     pub stp: StpState,
+    /// Classic STP: ports on their way to forwarding (listening, then
+    /// learning) and when they get there.
+    pub forward_at: BTreeMap<usize, u64>,
+    /// No MAC learning before this time (a topology change is going on).
+    pub learn_after_ms: u64,
+}
+
+/// Spanning tree state of one port, as `show spanning-tree` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortState {
+    Blocking,
+    Listening,
+    Learning,
+    Forwarding,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -229,7 +248,7 @@ impl Switch {
             return actions;
         }
         // Learn (or refresh) where the sender lives.
-        if !frame.src.is_broadcast() {
+        if !frame.src.is_broadcast() && now >= self.rt.learn_after_ms {
             self.rt.mac_table.insert((vlan, frame.src), MacEntry { port, learned_at_ms: now });
         }
 
@@ -275,23 +294,75 @@ impl Switch {
 
     /// Installs a new spanning tree result. Returns true when it changed,
     /// in which case the MAC table is flushed (like a topology change).
-    pub fn set_stp(&mut self, stp: StpState) -> bool {
+    ///
+    /// A port that becomes root or designated forwards at once with RSTP
+    /// (or when `immediate`, e.g. right after loading a saved topology).
+    /// With classic STP it listens and learns for 2 x 15 s first and stays
+    /// blocked meanwhile; the returned actions wake the switch up then.
+    pub fn set_stp(&mut self, stp: StpState, now: u64, immediate: bool) -> (bool, Vec<Action>) {
+        let mut actions = Vec::new();
         if self.rt.stp == stp {
-            return false;
+            return (false, actions);
         }
-        for (port, role) in stp.roles.iter().enumerate() {
-            self.interfaces[port].blocking = *role == Some(PortRole::Alternate);
+        let forwards = |role: Option<PortRole>| matches!(role, Some(PortRole::Root | PortRole::Designated));
+        let rapid = self.stp_mode == StpMode::RapidPvst;
+        for (port, &role) in stp.roles.iter().enumerate() {
+            let was_forwarding = forwards(self.rt.stp.roles.get(port).copied().flatten())
+                && !self.rt.forward_at.contains_key(&port);
+            if !forwards(role) {
+                self.rt.forward_at.remove(&port);
+                self.interfaces[port].blocking = role == Some(PortRole::Alternate);
+            } else if was_forwarding || rapid || immediate {
+                self.rt.forward_at.remove(&port);
+                self.interfaces[port].blocking = false;
+            } else if let std::collections::btree_map::Entry::Vacant(entry) = self.rt.forward_at.entry(port) {
+                entry.insert(now + 2 * FORWARD_DELAY_MS);
+                self.interfaces[port].blocking = true;
+                actions.push(Action::Schedule { delay_ms: 2 * FORWARD_DELAY_MS, timer: Timer::StpForward });
+            }
         }
         self.rt.stp = stp;
         self.rt.mac_table.clear();
-        true
+        (true, actions)
     }
 
-    pub fn on_timer(&mut self, timer: Timer) -> Vec<Action> {
+    /// The spanning tree changed somewhere: flush the MAC table and stop
+    /// learning while the change is announced.
+    pub fn topology_change(&mut self, now: u64) {
+        self.rt.mac_table.clear();
+        self.rt.learn_after_ms = now + TC_WHILE_MS;
+    }
+
+    /// Spanning tree state of a port at `now`.
+    pub fn port_state(&self, port: usize, now: u64) -> PortState {
+        match self.rt.forward_at.get(&port) {
+            Some(&at) if at.saturating_sub(now) > FORWARD_DELAY_MS => PortState::Listening,
+            Some(_) => PortState::Learning,
+            None if self.interfaces[port].blocking => PortState::Blocking,
+            None => PortState::Forwarding,
+        }
+    }
+
+    pub fn on_timer(&mut self, timer: Timer, now: u64) -> Vec<Action> {
         let mut actions = Vec::new();
-        if let Timer::StpHello = timer {
-            self.send_hellos(&mut actions);
-            actions.push(Action::Schedule { delay_ms: HELLO_MS, timer: Timer::StpHello });
+        match timer {
+            Timer::StpHello => {
+                self.send_hellos(&mut actions);
+                actions.push(Action::Schedule { delay_ms: HELLO_MS, timer: Timer::StpHello });
+            }
+            Timer::StpForward => {
+                let ready: Vec<usize> =
+                    self.rt.forward_at.iter().filter(|(_, &at)| at <= now).map(|(&p, _)| p).collect();
+                for port in &ready {
+                    self.rt.forward_at.remove(port);
+                    self.interfaces[*port].blocking = false;
+                }
+                if !ready.is_empty() {
+                    // Redraw the port lights.
+                    actions.push(Action::ConfigChanged);
+                }
+            }
+            _ => {}
         }
         actions
     }

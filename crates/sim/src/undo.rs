@@ -1,0 +1,97 @@
+//! Undo and redo of canvas edits: adding, moving and deleting devices,
+//! plugging and unplugging cables.
+//!
+//! Device configuration (CLI commands, PC IP settings) is not undone, the
+//! same as in other network simulators; a device that is deleted and
+//! brought back returns with the configuration it had when it was deleted.
+//!
+//! Each history entry is the operation that reverses an edit. Running it
+//! returns the operation that reverses *it*, which goes on the other stack.
+
+use crate::topology::{Link, Topology};
+use crate::{DeviceId, LinkId};
+
+/// How many edits can be undone.
+pub const UNDO_LIMIT: usize = 100;
+
+#[derive(Debug)]
+pub enum Op {
+    /// Put back a deleted device (saved as JSON) with its cables and
+    /// console scroll-back.
+    PutDevice { device: serde_json::Value, links: Vec<Link>, console: String },
+    TakeDevice { id: DeviceId },
+    Move { id: DeviceId, x: f64, y: f64 },
+    PutLink { link: Link },
+    TakeLink { id: LinkId },
+}
+
+impl Topology {
+    /// Runs an operation and returns the one that reverses it, or `None`
+    /// when it no longer applies (e.g. the port was taken meanwhile).
+    pub fn run_op(&mut self, op: Op) -> Option<Op> {
+        match op {
+            Op::PutDevice { device, links, console } => {
+                self.put_device(device, links, console).map(|id| Op::TakeDevice { id })
+            }
+            Op::TakeDevice { id } => {
+                self.take_device(id).map(|(device, links, console)| Op::PutDevice { device, links, console })
+            }
+            Op::Move { id, x, y } => {
+                let (old_x, old_y) = self.device_position(id)?;
+                self.move_device(id, x, y);
+                Some(Op::Move { id, x: old_x, y: old_y })
+            }
+            Op::PutLink { link } => {
+                let id = link.id;
+                self.put_link(link).then_some(Op::TakeLink { id })
+            }
+            Op::TakeLink { id } => self.take_link(id).map(|link| Op::PutLink { link }),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UndoHistory {
+    undo: Vec<Op>,
+    redo: Vec<Op>,
+}
+
+impl UndoHistory {
+    /// Remembers how to reverse an edit the user just made.
+    pub fn record(&mut self, reverse: Op) {
+        self.undo.push(reverse);
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Reverses the last edit. Entries that no longer apply are skipped.
+    pub fn undo(&mut self, topology: &mut Topology) -> bool {
+        while let Some(op) = self.undo.pop() {
+            if let Some(reverse) = topology.run_op(op) {
+                self.redo.push(reverse);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn redo(&mut self, topology: &mut Topology) -> bool {
+        while let Some(op) = self.redo.pop() {
+            if let Some(reverse) = topology.run_op(op) {
+                self.undo.push(reverse);
+                return true;
+            }
+        }
+        false
+    }
+}

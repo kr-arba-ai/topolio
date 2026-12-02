@@ -29,7 +29,9 @@ const HOST_TTL: u8 = 128;
 /// Packets held while waiting for ARP replies.
 const PENDING_LIMIT: usize = 16;
 const PROMPT: &str = "C:\\>";
-/// Wait before resending an unanswered DHCP message.
+/// Wait before resending an unanswered DHCP message; doubled after each
+/// try (4, 8, 16, 32 s) so a switch port still in STP listening/learning
+/// (30 s) doesn't make DHCP give up.
 const DHCP_RETRY_MS: u64 = 4000;
 /// DHCP gives up after this many unanswered messages.
 const DHCP_ATTEMPTS: u8 = 4;
@@ -770,7 +772,12 @@ impl Pc {
         actions.push(Action::Send { iface: 0, frame: Frame::new(mac, MacAddr::BROADCAST, FramePayload::Ipv4(packet)) });
         self.rt.dhcp_generation += 1;
         let generation = self.rt.dhcp_generation;
-        actions.push(Action::Schedule { delay_ms: DHCP_RETRY_MS, timer: Timer::DhcpRetry { generation } });
+        let tries = match self.rt.dhcp {
+            DhcpState::Selecting { tries, .. } | DhcpState::Requesting { tries, .. } => tries,
+            _ => 1,
+        };
+        let delay_ms = DHCP_RETRY_MS << tries.saturating_sub(1).min(4);
+        actions.push(Action::Schedule { delay_ms, timer: Timer::DhcpRetry { generation } });
     }
 
     fn dhcp_reply(&mut self, msg: &DhcpMessage, actions: &mut Vec<Action>) {

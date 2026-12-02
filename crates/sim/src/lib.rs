@@ -22,6 +22,7 @@ pub mod router;
 mod stp;
 pub mod switch;
 pub mod topology;
+pub mod undo;
 pub mod view;
 
 pub type DeviceId = u32;

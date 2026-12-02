@@ -27,12 +27,26 @@ export function EditorPage() {
     return () => conn.close();
   }, [workspace, topology]);
 
-  // Ctrl+S saves.
+  // Ctrl+S saves; Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo and redo canvas
+  // edits, except while typing in a field, where they edit the text.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      const { send } = useEditor.getState();
+      if (key === 's') {
         e.preventDefault();
-        useEditor.getState().send({ type: 'save' });
+        send({ type: 'save' });
+        return;
+      }
+      const typing = (e.target as HTMLElement).closest('input, textarea, select, [contenteditable]');
+      if (typing) return;
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        send({ type: 'undo' });
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        send({ type: 'redo' });
       }
     };
     window.addEventListener('keydown', onKey);

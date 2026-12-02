@@ -4,8 +4,9 @@
 //! BPDUs. Here the topology already knows every switch and cable, so it
 //! computes the converged result directly whenever links change: same
 //! election rules (lowest bridge address is root, lowest path cost wins,
-//! ties broken by bridge address and port), no BPDUs on the wire and no
-//! listening/learning delay.
+//! ties broken by bridge address and port). The BPDUs switches send are
+//! only for show; classic STP's listening/learning delay is applied by
+//! each switch in [`Switch::set_stp`](crate::switch::Switch::set_stp).
 
 use crate::device::Node;
 use crate::switch::{PortRole, StpState};
@@ -29,8 +30,10 @@ struct Segment {
 
 impl Topology {
     /// Recomputes port roles on every switch. Returns true if anything
-    /// changed (ports were blocked or unblocked).
-    pub(crate) fn update_spanning_tree(&mut self) -> bool {
+    /// changed (ports were blocked or unblocked). `immediate` skips the
+    /// classic STP forward delay (used when loading a saved topology).
+    pub(crate) fn update_spanning_tree(&mut self, immediate: bool) -> bool {
+        let now = self.now_ms();
         let bridges: BTreeMap<DeviceId, MacAddr> = self
             .devices
             .values()
@@ -132,7 +135,20 @@ impl Topology {
                 roles,
             };
             if let Some(Node::Switch(s)) = self.devices.get_mut(&id).map(|d| &mut d.node) {
-                changed |= s.set_stp(state);
+                let (switch_changed, actions) = s.set_stp(state, now, immediate);
+                changed |= switch_changed;
+                self.apply(id, actions);
+            }
+        }
+        if changed {
+            // A topology change is announced through the whole tree: every
+            // switch forgets the addresses it learned and, while the change
+            // is being announced, floods instead of learning again from
+            // frames that were still on the old path.
+            for dev in self.devices.values_mut() {
+                if let Node::Switch(s) = &mut dev.node {
+                    s.topology_change(now);
+                }
             }
         }
         changed

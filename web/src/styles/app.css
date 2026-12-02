@@ -1058,3 +1058,61 @@ button {
 .iface-table tr.subif td:first-child {
   padding-left: 22px;
 }
+
+/* ----- pan and zoom ------------------------------------------------------ */
+
+.tool-select .canvas {
+  cursor: grab;
+}
+
+.panning .canvas {
+  cursor: grabbing;
+}
+
+.tool-select .canvas .node,
+.tool-select .canvas .link {
+  cursor: pointer;
+}
+
+.zoom-tools {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.06);
+}
+
+.zoom-level {
+  min-width: 52px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.zoom-level:hover {
+  background: var(--surface-2);
+}
+
+.history-btns {
+  display: flex;
+  gap: 2px;
+  margin-left: 12px;
+}
+
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+  background: transparent;
+}

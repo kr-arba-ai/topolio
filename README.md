@@ -101,8 +101,14 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
   `dns-server`, `show ip dhcp binding`. 서브인터페이스까지 라우터가 붙은 모든 서브넷에 주소를 나눠 줍니다(릴레이 없음, 임대 무기한)
 - PC DHCP: IP 설정 탭에서 "DHCP (자동)"을 고르면 DISCOVER/OFFER/REQUEST/ACK를 주고받고 상태(요청 중/성공/실패)를 보여 줍니다.
   명령 프롬프트의 `ipconfig /renew`, `ipconfig /release`도 됩니다
-- 실습 토폴로지: `cargo run -p netsim-sim --example vlan_lab -- 저장할경로.json` 이 VLAN 10/20/30 PC 3대 - 스위치 - 라우터
-  구성을 만듭니다(`crates/sim/src/lab.rs`)
+- 스패닝 트리 수렴: `pvst`(기본)는 새로 forwarding이 되는 포트가 listening 15초 + learning 15초 동안 막혀 있고(주황),
+  `rapid-pvst`는 바로 넘어갑니다. 토폴로지가 바뀌면 모든 스위치가 MAC 테이블을 비우고 4초 동안 플러딩합니다
+- 실습 토폴로지(`crates/sim/src/lab.rs`):
+  - `cargo run -p netsim-sim --example vlan_lab -- 저장할경로.json`: VLAN 10/20/30 PC 3대 - 스위치 - 라우터(router-on-a-stick, DHCP)
+  - `cargo run -p netsim-sim --example rstp_lab -- 저장할경로.json`: 스위치 3대 삼각형 루프 + PC 2대(RSTP)
+- 되돌리기/다시 실행: Ctrl+Z / Ctrl+Y(또는 Ctrl+Shift+Z), 상단 버튼. 장치 추가·이동·삭제, 케이블 연결·삭제가 대상이고
+  (CLI 설정은 제외), 되돌리면 링크 상태와 스패닝 트리도 다시 계산됩니다. 서버에 있어서 같은 토폴로지를 연 사람이 함께 씁니다
+- 캔버스: 빈 곳을 끌거나 휠 버튼으로 끌면 화면 이동, 마우스 휠로 확대/축소(25~300%), 오른쪽 아래에서 100%/화면 맞춤
 - 라우터의 첫 ping은 ARP 때문에 `.!!!!`, 이후 `!!!!!`. PC는 ARP 동안 패킷을 잡아 두므로 첫 ping도 성공합니다
 - 패킷 이벤트 목록(브라우저에 누적, 최대 5000개), 종류별 필터, 애니메이션 on/off, 클릭하면 계층별 상세
 - 저장: 저장 버튼 / Ctrl+S, 변경 후 5초 뒤 자동 저장. 서버를 재시작해도 장치·케이블·CLI 설정이 그대로 복원됩니다

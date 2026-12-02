@@ -10,6 +10,23 @@ import { InterfaceMenu } from './InterfaceMenu';
 import { PacketLayer } from './PacketLayer';
 
 const DRAG_THRESHOLD = 3;
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 3;
+
+/** Canvas pan and zoom: screen = world * k + (x, y). */
+interface View {
+  x: number;
+  y: number;
+  k: number;
+}
+
+interface Pan {
+  start: Point;
+  from: View;
+  moved: boolean;
+}
+
+const clampZoom = (k: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k));
 export const DEVICE_DRAG_TYPE = 'application/x-netsim-device';
 
 interface Drag {
@@ -46,6 +63,10 @@ export function Canvas() {
   const [drag, setDrag] = useState<Drag | null>(null);
   const [mouse, setMouse] = useState<Point | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
+  const [pan, setPan] = useState<Pan | null>(null);
+  // The click that ends a background drag must not deselect or place.
+  const justPanned = useRef(false);
 
   const devices = topology?.devices ?? [];
   const links = topology?.links ?? [];
@@ -76,12 +97,62 @@ export function Canvas() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const toSvg = (e: { clientX: number; clientY: number }) => svgPoint(svgRef.current!, e.clientX, e.clientY);
+  // Mouse wheel zooms around the cursor. Registered by hand because React's
+  // wheel listener is passive and could not stop the page from scrolling.
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const p = svgPoint(svg, e.clientX, e.clientY);
+      setView((v) => zoomAt(v, p, v.k * Math.exp(-e.deltaY * 0.0015)));
+    };
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', onWheel);
+  }, []);
+
+  /** Zooms in or out keeping the middle of the canvas in place. */
+  const zoomBy = (factor: number) => {
+    const rect = svgRef.current!.getBoundingClientRect();
+    setView((v) => zoomAt(v, { x: rect.width / 2, y: rect.height / 2 }, v.k * factor));
+  };
+
+  /** Shows every device. */
+  const fitAll = () => {
+    const rect = svgRef.current!.getBoundingClientRect();
+    if (devices.length === 0) return setView({ x: 0, y: 0, k: 1 });
+    const margin = nodeSize + 60;
+    const minX = Math.min(...devices.map((d) => d.x)) - margin;
+    const maxX = Math.max(...devices.map((d) => d.x)) + margin;
+    const minY = Math.min(...devices.map((d) => d.y)) - margin;
+    const maxY = Math.max(...devices.map((d) => d.y)) + margin;
+    const k = clampZoom(Math.min(1.5, rect.width / (maxX - minX), rect.height / (maxY - minY)));
+    setView({ k, x: rect.width / 2 - ((minX + maxX) / 2) * k, y: rect.height / 2 - ((minY + maxY) / 2) * k });
+  };
+
+  /** Mouse position in canvas (world) coordinates. */
+  const toSvg = (e: { clientX: number; clientY: number }) => {
+    const p = svgPoint(svgRef.current!, e.clientX, e.clientY);
+    return { x: (p.x - view.x) / view.k, y: (p.y - view.y) / view.k };
+  };
   const snapped = (p: Point): Point => ({ x: snap(p.x), y: snap(p.y) });
 
   // ----- background ------------------------------------------------------
 
+  // Dragging the empty background (or with the middle button anywhere) pans.
+  const onBackgroundMouseDown = (e: React.MouseEvent) => {
+    const onBackground = e.target === svgRef.current || (e.target as Element).classList.contains('grid-bg');
+    if (e.button === 1 || (e.button === 0 && onBackground && tool.kind !== 'place')) {
+      e.preventDefault(); // no text selection or middle-button autoscroll while panning
+      setPan({ start: { x: e.clientX, y: e.clientY }, from: view, moved: false });
+    }
+  };
+
   const onBackgroundClick = (e: React.MouseEvent) => {
+    if (justPanned.current) {
+      justPanned.current = false;
+      return;
+    }
     setMenu(null);
     if (tool.kind === 'place') {
       const p = snapped(toSvg(e));
@@ -93,6 +164,15 @@ export function Canvas() {
   };
 
   const onMouseMove = (e: React.MouseEvent) => {
+    if (pan) {
+      const dx = e.clientX - pan.start.x;
+      const dy = e.clientY - pan.start.y;
+      if (pan.moved || Math.hypot(dx, dy) > DRAG_THRESHOLD) {
+        if (!pan.moved) setPan({ ...pan, moved: true });
+        setView({ ...pan.from, x: pan.from.x + dx, y: pan.from.y + dy });
+      }
+      return;
+    }
     const p = toSvg(e);
     if (tool.kind === 'cable' && tool.from) setMouse(p);
     if (!drag) return;
@@ -102,6 +182,10 @@ export function Canvas() {
   };
 
   const onMouseUp = () => {
+    if (pan) {
+      justPanned.current = pan.moved;
+      setPan(null);
+    }
     if (drag?.moved) moveDevice(drag.id, drag.pos.x, drag.pos.y);
     setDrag(null);
   };
@@ -118,6 +202,7 @@ export function Canvas() {
 
   const onDeviceMouseDown = (e: React.MouseEvent, d: DeviceView) => {
     if (tool.kind !== 'select' || e.button !== 0) return;
+    e.preventDefault(); // dragging a device must not select page text
     const p = toSvg(e);
     setDrag({
       id: d.id,
@@ -173,10 +258,11 @@ export function Canvas() {
   const labelDistance = half + 34;
 
   return (
-    <div className={`canvas-wrap tool-${tool.kind}`}>
+    <div className={`canvas-wrap tool-${tool.kind} ${pan?.moved ? 'panning' : ''}`}>
       <svg
         ref={svgRef}
         className="canvas"
+        onMouseDown={onBackgroundMouseDown}
         onClick={onBackgroundClick}
         onMouseMove={onMouseMove}
         onMouseUp={onMouseUp}
@@ -192,80 +278,104 @@ export function Canvas() {
         {showGrid && (
           <>
             <defs>
-              <pattern id="grid" width={gridSize} height={gridSize} patternUnits="userSpaceOnUse">
+              <pattern
+                id="grid"
+                width={gridSize}
+                height={gridSize}
+                patternUnits="userSpaceOnUse"
+                patternTransform={`translate(${view.x} ${view.y}) scale(${view.k})`}
+              >
                 <circle cx="0" cy="0" r={1.25} className="grid-dot" />
               </pattern>
             </defs>
-            <rect width="100%" height="100%" fill="url(#grid)" />
+            <rect className="grid-bg" width="100%" height="100%" fill="url(#grid)" />
           </>
         )}
 
-        <g>
-          {links.map((l) => {
-            const pa = positions.get(l.a.device);
-            const pb = positions.get(l.b.device);
-            if (!pa || !pb) return null;
-            // Parallel cables between the same two devices are spread apart.
-            const [a, b] = shiftPair(pa, pb, offsets.get(l.id) ?? 0);
-            const selected = selection?.kind === 'link' && selection.id === l.id;
-            return (
-              <g key={l.id} className={`link ${selected ? 'selected' : ''}`} onClick={(e) => onLinkClick(e, l)}>
-                <line className="link-hit" x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
-                <line
-                  className={`link-line ${l.cable === 'crossover' ? 'crossover' : ''}`}
-                  x1={a.x}
-                  y1={a.y}
-                  x2={b.x}
-                  y2={b.y}
-                />
-                <PortEnd at={a} toward={b} state={portState(l.a)} label={showPortLabels ? l.a.short_name : null} dot={dotDistance} text={labelDistance} />
-                <PortEnd at={b} toward={a} state={portState(l.b)} label={showPortLabels ? l.b.short_name : null} dot={dotDistance} text={labelDistance} />
-              </g>
-            );
-          })}
+        {/* Everything below pans and zooms together. */}
+        <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+          <g>
+            {links.map((l) => {
+              const pa = positions.get(l.a.device);
+              const pb = positions.get(l.b.device);
+              if (!pa || !pb) return null;
+              // Parallel cables between the same two devices are spread apart.
+              const [a, b] = shiftPair(pa, pb, offsets.get(l.id) ?? 0);
+              const selected = selection?.kind === 'link' && selection.id === l.id;
+              return (
+                <g key={l.id} className={`link ${selected ? 'selected' : ''}`} onClick={(e) => onLinkClick(e, l)}>
+                  <line className="link-hit" x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
+                  <line
+                    className={`link-line ${l.cable === 'crossover' ? 'crossover' : ''}`}
+                    x1={a.x}
+                    y1={a.y}
+                    x2={b.x}
+                    y2={b.y}
+                  />
+                  <PortEnd at={a} toward={b} state={portState(l.a)} label={showPortLabels ? l.a.short_name : null} dot={dotDistance} text={labelDistance} />
+                  <PortEnd at={b} toward={a} state={portState(l.b)} label={showPortLabels ? l.b.short_name : null} dot={dotDistance} text={labelDistance} />
+                </g>
+              );
+            })}
+          </g>
+
+          {rubberFrom && mouse && (
+            <line
+              className={`rubber ${tool.kind === 'cable' && tool.cable === 'crossover' ? 'crossover' : ''}`}
+              x1={rubberFrom.x}
+              y1={rubberFrom.y}
+              x2={mouse.x}
+              y2={mouse.y}
+            />
+          )}
+
+          <g>
+            {devices.map((d) => {
+              const p = position(d);
+              const selected = selection?.kind === 'device' && selection.id === d.id;
+              return (
+                <g
+                  key={d.id}
+                  className={`node ${selected ? 'selected' : ''} ${drag?.id === d.id && drag.moved ? 'dragging' : ''}`}
+                  transform={`translate(${p.x} ${p.y})`}
+                  onMouseDown={(e) => onDeviceMouseDown(e, d)}
+                  onClick={(e) => onDeviceClick(e, d)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (tool.kind === 'select') openConsole(d.id);
+                  }}
+                >
+                  <title>{d.kind === 'pc' ? `${d.name} (${d.model})` : `${d.name} (${d.model})\nhostname: ${d.hostname}`}</title>
+                  <rect className="node-tile" x={-half} y={-half} width={nodeSize} height={nodeSize} rx={nodeSize * 0.22} />
+                  <text className="node-icon" x={0} y={1} style={{ fontSize: nodeSize * 0.62 }}>
+                    {DEVICE_INFO[d.kind].icon}
+                  </text>
+                  <text className="node-label" x={0} y={half + 18}>
+                    {d.name}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+
+          <PacketLayer positions={positions} offsets={offsets} />
         </g>
-
-        {rubberFrom && mouse && (
-          <line
-            className={`rubber ${tool.kind === 'cable' && tool.cable === 'crossover' ? 'crossover' : ''}`}
-            x1={rubberFrom.x}
-            y1={rubberFrom.y}
-            x2={mouse.x}
-            y2={mouse.y}
-          />
-        )}
-
-        <g>
-          {devices.map((d) => {
-            const p = position(d);
-            const selected = selection?.kind === 'device' && selection.id === d.id;
-            return (
-              <g
-                key={d.id}
-                className={`node ${selected ? 'selected' : ''} ${drag?.id === d.id && drag.moved ? 'dragging' : ''}`}
-                transform={`translate(${p.x} ${p.y})`}
-                onMouseDown={(e) => onDeviceMouseDown(e, d)}
-                onClick={(e) => onDeviceClick(e, d)}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  if (tool.kind === 'select') openConsole(d.id);
-                }}
-              >
-                <title>{d.kind === 'pc' ? `${d.name} (${d.model})` : `${d.name} (${d.model})\nhostname: ${d.hostname}`}</title>
-                <rect className="node-tile" x={-half} y={-half} width={nodeSize} height={nodeSize} rx={nodeSize * 0.22} />
-                <text className="node-icon" x={0} y={1} style={{ fontSize: nodeSize * 0.62 }}>
-                  {DEVICE_INFO[d.kind].icon}
-                </text>
-                <text className="node-label" x={0} y={half + 18}>
-                  {d.name}
-                </text>
-              </g>
-            );
-          })}
-        </g>
-
-        <PacketLayer positions={positions} offsets={offsets} />
       </svg>
+
+      <div className="zoom-tools" role="toolbar" aria-label="확대/축소">
+        <button className="tool-btn" title="축소" aria-label="축소" onClick={() => zoomBy(1 / 1.2)}>
+          <Icon name="remove" />
+        </button>
+        <button className="zoom-level" title="100%로 보기" onClick={() => setView((v) => ({ ...v, k: 1 }))}>
+          {Math.round(view.k * 100)}%
+        </button>
+        <button className="tool-btn" title="확대" aria-label="확대" onClick={() => zoomBy(1.2)}>
+          <Icon name="add" />
+        </button>
+        <button className="tool-btn" title="모든 장치가 보이게 맞추기" aria-label="화면에 맞추기" onClick={fitAll}>
+          <Icon name="fit_screen" />
+        </button>
+      </div>
 
       <div className="canvas-tools" role="toolbar" aria-label="캔버스 도구">
         <ToolButton icon="arrow_selector_tool" label="선택 (Esc)" active={tool.kind === 'select'} onClick={() => setTool({ kind: 'select' })} />
@@ -342,6 +452,12 @@ function hintFor(tool: ReturnType<typeof useEditor.getState>['tool'], devices: D
     case 'delete':
       return '지울 장치나 케이블을 클릭하세요.';
     case 'select':
-      return '장치를 더블클릭하면 설정 창이 열려요. 끌어서 옮기고, Delete 키로 지울 수 있어요. G: 격자 맞춤';
+      return '장치를 더블클릭하면 설정 창이 열려요. 빈 곳을 끌면 화면 이동, 휠로 확대/축소. Delete: 지우기, Ctrl+Z: 되돌리기';
   }
+}
+
+/** New view with zoom `k`, keeping screen point `p` over the same spot. */
+function zoomAt(v: View, p: Point, k: number): View {
+  const next = clampZoom(k);
+  return { k: next, x: p.x - ((p.x - v.x) * next) / v.k, y: p.y - ((p.y - v.y) * next) / v.k };
 }

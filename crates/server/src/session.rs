@@ -7,6 +7,7 @@
 use crate::domain::TopologyKey;
 use crate::protocol::{ClientMsg, ServerMsg};
 use crate::store::TopologyStore;
+use netsim_sim::undo::{Op, UndoHistory};
 use netsim_sim::{SimEvent, Topology};
 use std::net::Ipv4Addr;
 use std::collections::HashMap;
@@ -28,6 +29,8 @@ pub struct Session {
 
 struct State {
     topology: Topology,
+    /// Canvas edits that can be undone (shared by everyone editing).
+    history: UndoHistory,
     /// When the first unsaved change happened.
     unsaved_since: Option<Instant>,
 }
@@ -37,7 +40,7 @@ impl Session {
         let (tx, _) = broadcast::channel(4096);
         Arc::new(Session {
             key,
-            state: Mutex::new(State { topology, unsaved_since: None }),
+            state: Mutex::new(State { topology, history: UndoHistory::default(), unsaved_since: None }),
             tx,
             started: Instant::now(),
             store,
@@ -59,7 +62,7 @@ impl Session {
     }
 
     pub fn snapshot(&self) -> ServerMsg {
-        ServerMsg::Snapshot { topology: self.lock().topology.view() }
+        State::snapshot(&self.lock())
     }
 
     /// Applies one client message. Returns replies meant only for that
@@ -70,20 +73,36 @@ impl Session {
         let mut replies = Vec::new();
         let mut changed = true;
 
-        let topo = &mut state.topology;
+        let State { topology: topo, history, .. } = &mut *state;
         match msg {
             ClientMsg::AddDevice { kind, x, y } => {
-                topo.add_device(kind, x, y);
+                let id = topo.add_device(kind, x, y);
+                history.record(Op::TakeDevice { id });
             }
-            ClientMsg::MoveDevice { id, x, y } => topo.move_device(id, x, y),
-            ClientMsg::DeleteDevice { id } => topo.delete_device(id),
-            ClientMsg::Connect { a, b, cable } => {
-                if let Err(message) = topo.connect(a, b, cable) {
+            ClientMsg::MoveDevice { id, x, y } => {
+                if let Some(reverse) = topo.run_op(Op::Move { id, x, y }) {
+                    history.record(reverse);
+                }
+            }
+            ClientMsg::DeleteDevice { id } => {
+                if let Some(reverse) = topo.run_op(Op::TakeDevice { id }) {
+                    history.record(reverse);
+                }
+            }
+            ClientMsg::Connect { a, b, cable } => match topo.connect(a, b, cable) {
+                Ok(id) => history.record(Op::TakeLink { id }),
+                Err(message) => {
                     replies.push(ServerMsg::Error { message });
                     changed = false;
                 }
+            },
+            ClientMsg::DeleteLink { id } => {
+                if let Some(reverse) = topo.run_op(Op::TakeLink { id }) {
+                    history.record(reverse);
+                }
             }
-            ClientMsg::DeleteLink { id } => topo.delete_link(id),
+            ClientMsg::Undo => changed = history.undo(topo),
+            ClientMsg::Redo => changed = history.redo(topo),
             ClientMsg::ConsoleOpen { device } => {
                 changed = false;
                 if let Some(c) = topo.console_snapshot(device) {
@@ -174,7 +193,7 @@ impl Session {
             self.broadcast(&msg);
         }
         if state.topology.take_dirty() {
-            self.broadcast(&ServerMsg::Snapshot { topology: state.topology.view() });
+            self.broadcast(&State::snapshot(state));
         }
     }
 
@@ -187,6 +206,16 @@ impl Session {
                 let _ = self.tx.send(json.into());
             }
             Err(e) => tracing::error!("cannot encode message: {e}"),
+        }
+    }
+}
+
+impl State {
+    fn snapshot(&self) -> ServerMsg {
+        ServerMsg::Snapshot {
+            topology: self.topology.view(),
+            can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
         }
     }
 }

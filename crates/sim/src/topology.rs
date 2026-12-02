@@ -61,7 +61,7 @@ pub enum CableChoice {
     Crossover,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Link {
     pub id: LinkId,
     pub a: Endpoint,
@@ -229,15 +229,75 @@ impl Topology {
     }
 
     pub fn delete_device(&mut self, id: DeviceId) {
-        let attached: Vec<LinkId> = self.links.values().filter(|l| l.touches(id)).map(|l| l.id).collect();
-        for link in attached {
-            self.delete_link(link);
+        self.take_device(id);
+    }
+
+    /// Removes a device and its cables, returning everything needed to put
+    /// it back exactly as it was (see [`Topology::put_device`]).
+    pub(crate) fn take_device(&mut self, id: DeviceId) -> Option<(serde_json::Value, Vec<Link>, String)> {
+        let saved = serde_json::to_value(self.devices.get(&id)?).ok()?;
+        let attached: Vec<Link> = self.links.values().filter(|l| l.touches(id)).cloned().collect();
+        for link in &attached {
+            self.delete_link(link.id);
         }
-        if self.devices.remove(&id).is_some() {
-            self.rt.consoles.remove(&id);
+        self.devices.remove(&id);
+        let console = self.rt.consoles.remove(&id).unwrap_or_default();
+        self.rt.dirty = true;
+        self.update_link_states(true);
+        Some((saved, attached, console))
+    }
+
+    /// Puts back a device removed with [`Topology::take_device`], with its
+    /// cables (those whose other end is still there and free).
+    pub(crate) fn put_device(&mut self, saved: serde_json::Value, links: Vec<Link>, console: String) -> Option<DeviceId> {
+        let mut device: Device = serde_json::from_value(saved).ok()?;
+        if self.devices.contains_key(&device.id) {
+            return None;
+        }
+        for port in device.node.ports_mut() {
+            port.link = None;
+        }
+        device.node.after_load();
+        let id = device.id;
+        self.devices.insert(id, device);
+        self.rt.consoles.insert(id, console);
+        for link in links {
+            self.put_link(link);
+        }
+        self.rt.dirty = true;
+        self.update_link_states(true);
+        let timers = self.devices[&id].node.start_timers();
+        self.apply(id, timers);
+        Some(id)
+    }
+
+    /// Re-inserts a cable removed earlier. Fails if a port is gone or taken.
+    pub(crate) fn put_link(&mut self, link: Link) -> bool {
+        let free = |t: &Self, e| t.iface(e).is_some_and(|i| i.link.is_none());
+        if self.links.contains_key(&link.id) || !free(self, link.a) || !free(self, link.b) {
+            return false;
+        }
+        for end in [link.a, link.b] {
+            if let Some(ifc) = self.iface_mut(end) {
+                ifc.link = Some(link.id);
+            }
+        }
+        self.links.insert(link.id, link);
+        self.rt.dirty = true;
+        self.update_link_states(true);
+        true
+    }
+
+    /// Changes a device's canvas label (not its configured hostname).
+    pub fn rename_device(&mut self, id: DeviceId, name: &str) {
+        if let Some(d) = self.devices.get_mut(&id) {
+            d.name = name.to_string();
             self.rt.dirty = true;
-            self.update_link_states(true);
         }
+    }
+
+    pub fn device_position(&self, id: DeviceId) -> Option<(f64, f64)> {
+        self.devices.get(&id).map(|d| (d.x, d.y))
     }
 
     pub fn connect(&mut self, a: Endpoint, b: Endpoint, choice: CableChoice) -> Result<LinkId, String> {
@@ -270,7 +330,11 @@ impl Topology {
     }
 
     pub fn delete_link(&mut self, id: LinkId) {
-        let Some(link) = self.links.remove(&id) else { return };
+        self.take_link(id);
+    }
+
+    pub(crate) fn take_link(&mut self, id: LinkId) -> Option<Link> {
+        let link = self.links.remove(&id)?;
         for end in [link.a, link.b] {
             if let Some(ifc) = self.iface_mut(end) {
                 ifc.link = None;
@@ -278,6 +342,7 @@ impl Topology {
         }
         self.rt.dirty = true;
         self.update_link_states(true);
+        Some(link)
     }
 
     /// Devices of the same class need a crossover cable, different classes
@@ -437,7 +502,7 @@ impl Topology {
         }
     }
 
-    fn apply(&mut self, device: DeviceId, actions: Vec<Action>) {
+    pub(crate) fn apply(&mut self, device: DeviceId, actions: Vec<Action>) {
         for action in actions {
             match action {
                 Action::Send { iface, frame } => self.transmit(Endpoint { device, iface }, frame),
@@ -534,7 +599,7 @@ impl Topology {
         for (device, text) in messages {
             self.console_write(device, text);
         }
-        if self.update_spanning_tree() {
+        if self.update_spanning_tree(!announce) {
             self.rt.dirty = true;
         }
         // Let devices react (router subinterfaces follow their port, a DHCP
@@ -696,6 +761,10 @@ mod tests {
         let link = t.connect(ep(a, 0), ep(sw, 0), CableChoice::Auto).unwrap();
         assert_eq!(t.links[&link].cable, CableType::Straight);
         t.connect(ep(b, 0), ep(sw, 1), CableChoice::Auto).unwrap();
+        // Classic STP: the new ports listen and learn for 30 s first.
+        assert!(t.view().devices[0].interfaces[0].blocking);
+        run_for(&mut t, 30_000);
+        assert!(!t.view().devices[0].interfaces[0].blocking);
 
         t.console_input(a, "ping 192.168.1.11");
         run_for(&mut t, 30_000);
@@ -746,6 +815,7 @@ mod tests {
         let b = pc_with_ip(&mut t, "10.0.0.2", None);
         t.connect(ep(a, 0), ep(s2, 5), CableChoice::Auto).unwrap();
         t.connect(ep(b, 0), ep(s3, 5), CableChoice::Auto).unwrap();
+        run_for(&mut t, 30_000);
 
         // s1 has the lowest bridge address, so it is root; the s2-s3 link
         // is redundant and exactly one end of it blocks.
@@ -899,7 +969,7 @@ mod tests {
         assert!(out.contains("10   SALES                            active    Fa0/1"), "{out}");
         assert!(out.contains("Gi0/1       on           802.1q         trunking      1"), "{out}");
         assert!(out.contains("VLAN0030\n  Spanning tree enabled protocol rstp"), "{out}");
-        assert!(out.contains("  20    "), "{out}");
+        assert!(out.contains("  30    "), "{out}");
 
         // Survives a save and reload with the addresses kept.
         let json = serde_json::to_string(&t).unwrap();
@@ -940,7 +1010,10 @@ mod tests {
         t.connect(ep(pc, 0), ep(s, 0), CableChoice::Auto).unwrap();
         t.set_pc_dhcp(pc).unwrap();
         assert_eq!(t.view().devices[1].dhcp_status.as_deref(), Some("requesting"));
-        run_for(&mut t, 30_000);
+        // Tries after 0, 4, 12 and 28 s, then gives up at 60 s.
+        run_for(&mut t, 50_000);
+        assert_eq!(t.view().devices[1].dhcp_status.as_deref(), Some("requesting"));
+        run_for(&mut t, 15_000);
         assert_eq!(t.view().devices[1].dhcp_status.as_deref(), Some("failed"));
         t.set_pc_ip(pc, "10.0.0.5".parse().ok(), "255.255.255.0".parse().ok(), None).unwrap();
         assert!(!t.view().devices[1].dhcp);
@@ -956,4 +1029,102 @@ mod tests {
         assert_eq!(t.view().devices[0].interfaces.len(), 3);
         assert!(log(&t, r).contains("R"));
     }
+
+    fn blocked_ports(t: &Topology) -> Vec<(DeviceId, String)> {
+        t.devices
+            .values()
+            .flat_map(|d| d.node.ports().iter().filter(|p| p.blocking).map(move |p| (d.id, p.name.clone())))
+            .collect()
+    }
+
+    /// Runs `ping -t`, does `change` halfway and returns the lost count.
+    fn timeouts_while(t: &mut Topology, pc: DeviceId, change: impl FnOnce(&mut Topology)) -> usize {
+        let before = log(t, pc).matches("Request timed out").count();
+        t.console_input(pc, "ping -t 10.0.0.2");
+        run_for(t, 10_000);
+        change(t);
+        run_for(t, 50_000);
+        t.console_interrupt(pc);
+        let out = log(t, pc);
+        assert!(out.ends_with("Control-C\n^C\nC:\\>") || out.contains("Ping statistics"), "{out}");
+        out.matches("Request timed out").count() - before
+    }
+
+    #[test]
+    fn rstp_lab_reconverges_at_once_and_classic_stp_takes_30_seconds() {
+        let mut t = crate::lab::rstp_lab();
+        crate::lab::run_for(&mut t, 3_000);
+        let (sw2, sw3, pc0) = (2, 3, 4);
+        assert_eq!(blocked_ports(&t), [(sw3, "GigabitEthernet0/2".to_string())]);
+
+        // RSTP: SW3's alternate port takes over as soon as its root port dies.
+        let lost = timeouts_while(&mut t, pc0, |t| type_lines(t, sw3, &["conf t", "int g0/1", "shutdown"]));
+        assert!(lost <= 1, "{lost}\n{}", log(&t, pc0));
+        assert_eq!(blocked_ports(&t), []);
+        type_lines(&mut t, sw3, &["do show spanning-tree"]);
+        assert!(log(&t, sw3).contains("Gi0/2            Root FWD"), "{}", log(&t, sw3));
+
+        // Classic STP: the same failure keeps the new root port listening and
+        // learning for 30 s.
+        for sw in [1, sw2, sw3] {
+            type_lines(&mut t, sw, &["end", "conf t", "spanning-tree mode pvst"]);
+        }
+        type_lines(&mut t, sw3, &["int g0/1", "no shutdown"]);
+        run_for(&mut t, 40_000);
+        assert_eq!(blocked_ports(&t), [(sw3, "GigabitEthernet0/2".to_string())]);
+        let lost = timeouts_while(&mut t, pc0, |t| {
+            type_lines(t, sw3, &["shutdown", "do show spanning-tree"]);
+        });
+        assert!(log(&t, sw3).contains("Gi0/2            Root LIS"), "{}", log(&t, sw3));
+        assert!((3..=6).contains(&lost), "{lost}\n{}", log(&t, pc0));
+    }
+
+    fn link_states(t: &Topology) -> Vec<(LinkId, bool)> {
+        t.view().links.iter().map(|l| (l.id, l.up)).collect()
+    }
+
+    #[test]
+    fn undo_and_redo_restore_cables_devices_and_link_state() {
+        use crate::undo::{Op, UndoHistory};
+        let mut t = crate::lab::rstp_lab();
+        crate::lab::run_for(&mut t, 3_000);
+        let (sw3, pc1) = (3, 5);
+        let mut history = UndoHistory::default();
+        let original_links = link_states(&t);
+        let original_blocked = blocked_ports(&t);
+
+        // Unplug SW1-SW3: SW3's blocked port takes over.
+        let link = t.links.values().find(|l| l.a.device == 1 && l.b.device == sw3).unwrap().id;
+        history.record(t.run_op(Op::TakeLink { id: link }).unwrap());
+        assert_eq!(blocked_ports(&t), []);
+        assert!(history.undo(&mut t));
+        assert_eq!(link_states(&t), original_links);
+        assert_eq!(blocked_ports(&t), original_blocked);
+        assert!(history.redo(&mut t));
+        assert_eq!(blocked_ports(&t), []);
+        assert!(history.undo(&mut t));
+
+        // Delete SW3 with its three cables, then bring it back configured.
+        history.record(t.run_op(Op::TakeDevice { id: sw3 }).unwrap());
+        assert!(t.view().devices.iter().all(|d| d.id != sw3));
+        assert_eq!(t.links.len(), 2);
+        assert!(history.undo(&mut t));
+        assert_eq!(link_states(&t), original_links);
+        assert_eq!(blocked_ports(&t), original_blocked);
+        assert_eq!(t.view().devices.iter().find(|d| d.id == sw3).unwrap().hostname, "SW3");
+        assert!(log(&t, sw3).contains("SW3#"), "console scroll-back kept");
+        t.console_input(4, "ping 10.0.0.2");
+        run_for(&mut t, 20_000);
+        assert!(log(&t, 4).contains("Received = 4"), "{}", log(&t, 4));
+
+        // Moving is undone too; redo is cleared by a new edit.
+        let before = t.device_position(pc1).unwrap();
+        history.record(t.run_op(Op::Move { id: pc1, x: 10.0, y: 20.0 }).unwrap());
+        assert!(history.undo(&mut t));
+        assert_eq!(t.device_position(pc1), Some(before));
+        assert!(history.can_redo());
+        history.record(t.run_op(Op::Move { id: pc1, x: 1.0, y: 1.0 }).unwrap());
+        assert!(!history.can_redo());
+    }
 }
+

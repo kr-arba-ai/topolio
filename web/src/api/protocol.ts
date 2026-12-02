@@ -102,7 +102,7 @@ export interface Endpoint {
 
 export type ServerMsg =
   | { type: 'hello'; user: User; workspace: string; topology: string; link_delay_ms: number }
-  | { type: 'snapshot'; topology: TopologyView }
+  | { type: 'snapshot'; topology: TopologyView; can_undo: boolean; can_redo: boolean }
   | { type: 'console'; device: DeviceId; text: string }
   | { type: 'console_clear'; device: DeviceId }
   | { type: 'console_state'; device: DeviceId; prompt: string; busy: boolean }
@@ -124,4 +124,6 @@ export type ClientMsg =
   | { type: 'console_break'; device: DeviceId }
   | { type: 'set_pc_ip'; device: DeviceId; ip: string; mask: string; gateway: string }
   | { type: 'use_pc_dhcp'; device: DeviceId }
+  | { type: 'undo' }
+  | { type: 'redo' }
   | { type: 'save' };

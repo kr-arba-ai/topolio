@@ -23,6 +23,9 @@ pub enum ClientMsg {
     SetPcIp { device: DeviceId, ip: String, mask: String, gateway: String },
     /// Switch a PC to DHCP and ask for an address.
     UsePcDhcp { device: DeviceId },
+    /// Ctrl+Z / Ctrl+Y: canvas edits (devices, positions, cables).
+    Undo,
+    Redo,
     Save,
 }
 
@@ -30,7 +33,8 @@ pub enum ClientMsg {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
     Hello { user: User, workspace: String, topology: String, link_delay_ms: u64 },
-    Snapshot { topology: TopologyView },
+    /// The whole topology, and whether there is anything to undo/redo.
+    Snapshot { topology: TopologyView, can_undo: bool, can_redo: bool },
     Console { device: DeviceId, text: String },
     ConsoleClear { device: DeviceId },
     ConsoleState { device: DeviceId, prompt: String, busy: bool },

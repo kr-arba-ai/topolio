@@ -107,6 +107,59 @@ pub fn vlan_lab() -> Topology {
     t
 }
 
+/// Spanning tree practice: three switches in a triangle (a loop), all in
+/// RSTP mode, with a PC on each of the two lower switches.
+///
+/// ```text
+///                 SW1 (root)
+///          Gi0/1 /          \ Gi0/2
+///         Gi0/1 /            \ Gi0/1
+///            SW2 ------------ SW3
+///              Gi0/2      Gi0/2 (blocked: alternate)
+///          Fa0/1|              |Fa0/1
+///             PC0              PC1
+///         10.0.0.1          10.0.0.2
+/// ```
+///
+/// SW1 was created first, so it has the lowest bridge address and becomes
+/// root. Of the redundant SW2-SW3 link, SW3's end blocks. Shut down SW3's
+/// root port (Gi0/1) or pull its cable and Gi0/2 takes over at once.
+pub fn rstp_lab() -> Topology {
+    let mut t = Topology::new("RSTP 실습");
+    let sw1 = t.add_device(DeviceKind::Switch, 480.0, 110.0);
+    let sw2 = t.add_device(DeviceKind::Switch, 280.0, 330.0);
+    let sw3 = t.add_device(DeviceKind::Switch, 680.0, 330.0);
+    let pc0 = t.add_device(DeviceKind::Pc, 280.0, 530.0);
+    let pc1 = t.add_device(DeviceKind::Pc, 680.0, 530.0);
+
+    for (sw, name) in [(sw1, "SW1"), (sw2, "SW2"), (sw3, "SW3")] {
+        // Canvas label and hostname match, to keep the exercise readable.
+        t.rename_device(sw, name);
+        let hostname = format!("hostname {name}");
+        type_lines(
+            &mut t,
+            sw,
+            &["enable", "configure terminal", &hostname, "spanning-tree mode rapid-pvst", "end", "write memory"],
+        );
+    }
+    for (pc, ip) in [(pc0, "10.0.0.1"), (pc1, "10.0.0.2")] {
+        t.set_pc_ip(pc, ip.parse().ok(), "255.255.255.0".parse().ok(), None).expect("pc address");
+    }
+
+    let gi = |n: usize| SWITCH_GI0_1 + n - 1;
+    let ep = |device, iface| Endpoint { device, iface };
+    for (a, b) in [
+        (ep(sw1, gi(1)), ep(sw2, gi(1))),
+        (ep(sw1, gi(2)), ep(sw3, gi(1))),
+        (ep(sw2, gi(2)), ep(sw3, gi(2))),
+        (ep(pc0, 0), ep(sw2, 0)),
+        (ep(pc1, 0), ep(sw3, 0)),
+    ] {
+        t.connect(a, b, CableChoice::Auto).expect("cable");
+    }
+    t
+}
+
 fn type_lines(t: &mut Topology, device: DeviceId, lines: &[&str]) {
     for line in lines {
         t.console_input(device, line);

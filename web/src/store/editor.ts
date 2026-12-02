@@ -69,6 +69,9 @@ interface EditorState {
   workspace: string;
   topologyId: string;
   topology: TopologyView | null;
+  /** Canvas edits the server can undo / redo (Ctrl+Z / Ctrl+Y). */
+  canUndo: boolean;
+  canRedo: boolean;
 
   tool: Tool;
   selection: Selection;
@@ -114,6 +117,8 @@ export const useEditor = create<EditorState>()((set, get) => ({
   workspace: '',
   topologyId: '',
   topology: null,
+  canUndo: false,
+  canRedo: false,
 
   tool: { kind: 'select' },
   selection: null,
@@ -144,6 +149,8 @@ export const useEditor = create<EditorState>()((set, get) => ({
           (selection?.kind === 'link' && !linkIds.has(selection.id));
         set({
           topology: msg.topology,
+          canUndo: msg.can_undo,
+          canRedo: msg.can_redo,
           windows: windows.filter((w) => ids.has(w.device)),
           selection: selectionGone ? null : selection,
         });

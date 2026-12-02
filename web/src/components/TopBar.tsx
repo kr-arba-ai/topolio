@@ -11,6 +11,8 @@ export function TopBar() {
   const topology = useEditor((s) => s.topology);
   const user = useEditor((s) => s.user);
   const send = useEditor((s) => s.send);
+  const canUndo = useEditor((s) => s.canUndo);
+  const canRedo = useEditor((s) => s.canRedo);
 
   return (
     <header className="topbar">
@@ -23,6 +25,14 @@ export function TopBar() {
         <Icon name="chevron_right" size={18} />
         <strong>{topology?.name ?? '…'}</strong>
       </nav>
+      <div className="history-btns">
+        <button className="icon-btn" disabled={!canUndo} onClick={() => send({ type: 'undo' })} title="되돌리기 (Ctrl+Z)" aria-label="되돌리기">
+          <Icon name="undo" size={20} />
+        </button>
+        <button className="icon-btn" disabled={!canRedo} onClick={() => send({ type: 'redo' })} title="다시 실행 (Ctrl+Y)" aria-label="다시 실행">
+          <Icon name="redo" size={20} />
+        </button>
+      </div>
       <div className="spacer" />
       <span className={`pill pill-${status}`}>
         <span className="dot" />

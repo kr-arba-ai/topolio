@@ -50,6 +50,8 @@ pub enum Timer {
     DhcpRetry { generation: u64 },
     /// Switch: send spanning tree BPDUs (every 2 s).
     StpHello,
+    /// Switch: classic STP ports finish listening/learning.
+    StpForward,
 }
 
 /// Result of one line of console input.
@@ -230,7 +232,7 @@ impl Node {
                 let actions = r.on_timer(timer, now);
                 r.to_wire(actions)
             }
-            Node::Switch(s) => s.on_timer(timer),
+            Node::Switch(s) => s.on_timer(timer, now),
             Node::Pc(p) => p.on_timer(timer, now),
         }
     }

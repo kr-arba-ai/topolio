@@ -1,4 +1,4 @@
-//! Undo and redo of canvas edits: adding, moving, resizing and deleting devices
+//! Undo and redo of canvas edits: adding, moving, resizing, renaming and deleting devices
 //! and text notes, plugging and unplugging cables.
 //!
 //! Device configuration (CLI commands, PC IP settings) is not undone, the
@@ -23,6 +23,8 @@ pub enum Op {
     TakeDevice { id: DeviceId },
     Move { id: DeviceId, x: f64, y: f64 },
     Resize { id: DeviceId, size: f64 },
+    /// A device's canvas label (F2).
+    Rename { id: DeviceId, name: String },
     PutNote { note: Note },
     TakeNote { id: NoteId },
     NoteText { id: NoteId, text: String },
@@ -56,6 +58,7 @@ impl Topology {
             Op::NoteText { id, text } => self.set_note_text(id, &text).map(|old| Op::NoteText { id, text: old }),
             Op::NoteFrame { id, frame } => self.set_note_frame(id, frame).map(|old| Op::NoteFrame { id, frame: old }),
             Op::NoteColor { id, color } => self.set_note_color(id, &color).map(|old| Op::NoteColor { id, color: old }),
+            Op::Rename { id, name } => self.rename_device(id, &name).map(|old| Op::Rename { id, name: old }),
             Op::Resize { id, size } => self.resize_device(id, size).map(|old| Op::Resize { id, size: old }),
             Op::PutLink { link } => {
                 let id = link.id;

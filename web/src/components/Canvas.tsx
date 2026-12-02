@@ -14,6 +14,8 @@ const DRAG_THRESHOLD = 3;
 /** Same limits as the server (crates/sim/src/topology.rs). */
 const NODE_SIZE_MIN = 40;
 const NODE_SIZE_MAX = 160;
+/** Longest device name (DEVICE_NAME_MAX in crates/sim/src/topology.rs). */
+const DEVICE_NAME_MAX = 40;
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 3;
 
@@ -105,6 +107,8 @@ export function Canvas() {
   const [pan, setPan] = useState<Pan | null>(null);
   const [marquee, setMarquee] = useState<Marquee | null>(null);
   const [resize, setResize] = useState<Resize | null>(null);
+  /** The device whose name is being edited in place (F2). */
+  const [renaming, setRenaming] = useState<number | null>(null);
   // The click that ends a pan, a selection box or a device drag must not
   // deselect, place a device or collapse the selection. Cleared on the
   // next mouse down in case no click follows (e.g. released off-canvas).
@@ -126,13 +130,19 @@ export function Canvas() {
   const sizeOf = (d: DeviceView): number => (resize?.id === d.id ? resize.size : d.size);
   const sizes = new Map(devices.map((d) => [d.id, sizeOf(d)]));
 
-  // Keyboard: Esc cancels the tool, Delete removes the selection, G toggles grid snap.
+  // Keyboard: Esc cancels the tool, Delete removes the selection, G toggles grid snap,
+  // F2 renames the selected device or edits the selected text note.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const typing = (e.target as HTMLElement).closest('input, textarea, select');
       if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
       const s = useEditor.getState();
-      if (e.key === 'Escape') {
+      if (e.key === 'F2') {
+        e.preventDefault();
+        if (s.tool.kind !== 'select') return;
+        if (s.selection?.kind === 'device') setRenaming(s.selection.id);
+        else if (s.selection?.kind === 'note') useEditor.setState({ editNoteRequest: s.selection.id });
+      } else if (e.key === 'Escape') {
         setMenu(null);
         s.setTool({ kind: 'select' });
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selection) {
@@ -499,9 +509,20 @@ export function Canvas() {
                   <text className="node-icon" x={0} y={1} style={{ fontSize: size * 0.62 }}>
                     {DEVICE_INFO[d.kind].icon}
                   </text>
-                  <text className="node-label" x={0} y={half + 18}>
-                    {d.name}
-                  </text>
+                  {renaming === d.id ? (
+                    <NameEditor
+                      initial={d.name}
+                      y={half + 4}
+                      onDone={(name) => {
+                        setRenaming(null);
+                        if (name !== null && name !== d.name) useEditor.getState().renameDevice(d.id, name);
+                      }}
+                    />
+                  ) : (
+                    <text className="node-label" x={0} y={half + 18}>
+                      {d.name}
+                    </text>
+                  )}
                   {showResizeHandles && tool.kind === 'select' && (
                     <rect
                       className="node-resize"
@@ -571,6 +592,67 @@ export function Canvas() {
   );
 }
 
+/**
+ * The text box that replaces a device's label while it is renamed (F2).
+ * Enter or a click elsewhere saves, Esc cancels. `onDone` gets the trimmed
+ * name, or null when cancelled or left blank.
+ */
+function NameEditor({ initial, y, onDone }: { initial: string; y: number; onDone: (name: string | null) => void }) {
+  const [draft, setDraft] = useState(initial);
+  const inputRef = useRef<HTMLInputElement>(null);
+  // Ends editing once; blur, Enter, Esc and an outside click can all fire.
+  const done = useRef(false);
+  const finish = (name: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    const trimmed = name?.trim() ?? '';
+    onDone(trimmed ? trimmed : null);
+  };
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  useEffect(() => {
+    inputRef.current?.select();
+    // The canvas cancels its own mousedown (for panning), so blur alone
+    // would not fire when the user clicks the canvas.
+    const onDown = (e: MouseEvent) => {
+      if (inputRef.current && !inputRef.current.contains(e.target as Node)) finish(draftRef.current);
+    };
+    window.addEventListener('mousedown', onDown, true);
+    return () => window.removeEventListener('mousedown', onDown, true);
+  }, []);
+
+  const width = 168;
+  return (
+    <foreignObject x={-width / 2} y={y} width={width} height={26}>
+      <input
+        ref={inputRef}
+        className="node-name-input"
+        autoFocus
+        value={draft}
+        maxLength={DEVICE_NAME_MAX}
+        aria-label="장치 이름"
+        spellCheck={false}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => finish(draftRef.current)}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation(); // Delete, G and Esc are for the text box here, not the canvas
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            finish(draft);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            finish(null);
+          }
+        }}
+      />
+    </foreignObject>
+  );
+}
+
 type PortState = 'up' | 'down' | 'blocking';
 
 /** Green when forwarding, amber when spanning tree blocks it, red when down. */
@@ -634,7 +716,7 @@ function hintFor(tool: ReturnType<typeof useEditor.getState>['tool'], devices: D
     case 'delete':
       return '지울 장치나 케이블을 클릭하세요.';
     case 'select':
-      return '더블클릭: 설정 창 · 빈 곳 끌기: 화면 이동 · Ctrl+끌기: 여러 개 선택 · 휠: 확대/축소 · Delete: 지우기';
+      return '더블클릭: 설정 창 · F2: 이름 바꾸기 · 빈 곳 끌기: 화면 이동 · Ctrl+끌기: 여러 개 선택 · 휠: 확대/축소 · Delete: 지우기';
   }
 }
 

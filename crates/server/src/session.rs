@@ -128,6 +128,11 @@ impl Session {
                     history.record(reverse);
                 }
             }
+            ClientMsg::RenameDevice { id, name } => {
+                if let Some(reverse) = topo.run_op(Op::Rename { id, name }) {
+                    history.record(reverse);
+                }
+            }
             ClientMsg::DeleteDevice { id } => {
                 if let Some(reverse) = topo.run_op(Op::TakeDevice { id }) {
                     history.record(reverse);

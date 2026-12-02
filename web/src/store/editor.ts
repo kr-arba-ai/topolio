@@ -120,6 +120,8 @@ interface EditorState {
   selection: Selection;
   /** Set when a note is placed: the next note with a higher id opens for typing. */
   editNoteAfter: NoteId | null;
+  /** F2 on a selected text note: NoteLayer opens it for typing and clears this. */
+  editNoteRequest: NoteId | null;
 
   events: PacketEvent[];
   /** Packet kinds hidden from the list and the animation. */
@@ -138,6 +140,8 @@ interface EditorState {
   edit: (msg: ClientMsg) => void;
   /** Moves a device locally right away, then tells the server. */
   resizeDevice: (id: DeviceId, size: number) => void;
+  /** Renames a device's canvas label locally right away, then tells the server. */
+  renameDevice: (id: DeviceId, name: string) => void;
   /** Moves devices and text notes; several at once are one undo step. */
   moveDevices: (moves: ItemMove[], noteMoves?: ItemMove[]) => void;
   /** Deletes devices and text notes; several at once are one undo step. */
@@ -175,6 +179,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   tool: { kind: 'select' },
   selection: null,
   editNoteAfter: null,
+  editNoteRequest: null,
 
   events: [],
   hiddenKinds: savedPref<string[]>('netsim.hiddenKinds', []),
@@ -297,6 +302,15 @@ export const useEditor = create<EditorState>()((set, get) => ({
       set({ topology: { ...topology, devices } });
     }
     get().edit({ type: 'resize_device', id, size });
+  },
+
+  renameDevice: (id, name) => {
+    const topology = get().topology;
+    if (topology) {
+      const devices = topology.devices.map((d) => (d.id === id ? { ...d, name } : d));
+      set({ topology: { ...topology, devices } });
+    }
+    get().edit({ type: 'rename_device', id, name });
   },
 
   setTool: (tool) => set({ tool }),

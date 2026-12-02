@@ -40,6 +40,8 @@ pub struct Device {
 pub const NODE_SIZE_DEFAULT: f64 = 64.0;
 pub const NODE_SIZE_MIN: f64 = 40.0;
 pub const NODE_SIZE_MAX: f64 = 160.0;
+/// Longest canvas label a device can get (F2 rename).
+pub const DEVICE_NAME_MAX: usize = 40;
 
 fn default_node_size() -> f64 {
     NODE_SIZE_DEFAULT
@@ -317,12 +319,18 @@ impl Topology {
         true
     }
 
-    /// Changes a device's canvas label (not its configured hostname).
-    pub fn rename_device(&mut self, id: DeviceId, name: &str) {
-        if let Some(d) = self.devices.get_mut(&id) {
-            d.name = name.to_string();
-            self.rt.dirty = true;
+    /// Changes a device's canvas label (not its configured hostname) and
+    /// returns the label it had. The name is trimmed and cut to
+    /// [`DEVICE_NAME_MAX`] characters; an empty name changes nothing.
+    pub fn rename_device(&mut self, id: DeviceId, name: &str) -> Option<String> {
+        let name: String = name.trim().chars().take(DEVICE_NAME_MAX).collect();
+        if name.is_empty() {
+            return None;
         }
+        let d = self.devices.get_mut(&id)?;
+        let old = std::mem::replace(&mut d.name, name);
+        self.rt.dirty = true;
+        Some(old)
     }
 
     /// Sets a device's tile size (clamped) and returns the size it had.
@@ -1192,6 +1200,16 @@ mod tests {
         assert_eq!(t.devices[&pc1].size, NODE_SIZE_MAX);
         assert!(history.undo(&mut t));
         assert_eq!(t.devices[&pc1].size, NODE_SIZE_DEFAULT);
+
+        // Renaming (F2) is undone and redone; blank names are refused.
+        let old = t.devices[&pc1].name.clone();
+        history.record(t.run_op(Op::Rename { id: pc1, name: "  사무실 PC  ".into() }).unwrap());
+        assert_eq!(t.devices[&pc1].name, "사무실 PC");
+        assert!(t.run_op(Op::Rename { id: pc1, name: "   ".into() }).is_none());
+        assert!(history.undo(&mut t));
+        assert_eq!(t.devices[&pc1].name, old);
+        assert!(history.redo(&mut t));
+        assert_eq!(t.devices[&pc1].name, "사무실 PC");
     }
 
     #[test]

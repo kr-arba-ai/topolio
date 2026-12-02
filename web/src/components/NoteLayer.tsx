@@ -27,7 +27,7 @@ const PALETTE_H = 38;
 
 /**
  * Text notes on the canvas, drawn under the cables. Drag to move, drag
- * the corner to resize, double-click to edit; Esc or a click elsewhere
+ * the corner to resize, double-click (or F2) to edit; Esc or a click elsewhere
  * ends editing and keeps the text. The palette button in a selected note
  * offers its colours. Ctrl+click adds a note to a multi-selection, and a
  * note of a multi-selection drags the whole group. Every change is one
@@ -80,6 +80,15 @@ export function NoteLayer({
       setEditing({ id: placed.id, draft: placed.text });
     }
   }, [notes, placedAfter, select]);
+
+  // F2 on the selected note (see Canvas) opens it for typing.
+  const editRequest = useEditor((s) => s.editNoteRequest);
+  useEffect(() => {
+    if (editRequest === null) return;
+    useEditor.setState({ editNoteRequest: null });
+    const note = notes.find((n) => n.id === editRequest);
+    if (note && tool.kind === 'select') setEditing({ id: note.id, draft: note.text });
+  }, [editRequest, notes, tool.kind]);
 
   // Moving and resizing follow the mouse anywhere on the page.
   useEffect(() => {
@@ -194,6 +203,11 @@ export function NoteLayer({
                     autoFocus
                     value={editing.draft}
                     maxLength={4000}
+                    onFocus={(e) => {
+                      // Continue writing after the existing text.
+                      const end = e.target.value.length;
+                      e.target.setSelectionRange(end, end);
+                    }}
                     onChange={(e) => setEditing({ id: n.id, draft: e.target.value })}
                     onBlur={finishEditing}
                     onMouseDown={(e) => e.stopPropagation()}

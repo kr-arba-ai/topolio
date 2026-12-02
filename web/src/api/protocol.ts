@@ -148,6 +148,7 @@ export type ClientMsg =
   /** A multi-selection (devices and text notes) dragged together: one undo step. */
   | { type: 'move_devices'; moves: { id: DeviceId; x: number; y: number }[]; notes?: { id: NoteId; x: number; y: number }[] }
   | { type: 'resize_device'; id: DeviceId; size: number }
+  | { type: 'rename_device'; id: DeviceId; name: string }
   | { type: 'delete_device'; id: DeviceId }
   | { type: 'add_note'; x: number; y: number; w: number; h: number; text: string }
   | { type: 'note_text'; id: NoteId; text: string }

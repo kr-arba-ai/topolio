@@ -19,6 +19,8 @@ pub enum ClientMsg {
     },
     /// A node's tile size, from its resize handle.
     ResizeDevice { id: DeviceId, size: f64 },
+    /// A device's canvas label, from F2 inline rename.
+    RenameDevice { id: DeviceId, name: String },
     DeleteDevice { id: DeviceId },
     /// A multi-selection deleted together: one undo step. Text notes in
     /// the selection go with it.

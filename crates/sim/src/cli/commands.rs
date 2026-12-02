@@ -19,6 +19,7 @@ pub fn prompt<D: IosDevice>(dev: &D) -> String {
         CliMode::InterfaceRange => format!("{h}(config-if-range)#"),
         CliMode::VlanConfig(_) => format!("{h}(config-vlan)#"),
         CliMode::DhcpConfig(_) => format!("{h}(dhcp-config)#"),
+        CliMode::RouterOspf | CliMode::RouterRip => format!("{h}(config-router)#"),
     }
 }
 
@@ -142,7 +143,9 @@ fn run<D: IosDevice>(dev: &mut D, parsed: Parsed, caret_base: usize, now: u64, a
             | CliMode::DhcpConfig(_)
             | CliMode::SviConfig(_)
             | CliMode::PortChannelConfig(_)
-            | CliMode::InterfaceRange => dev.shell_mut().mode = CliMode::GlobalConfig,
+            | CliMode::InterfaceRange
+            | CliMode::RouterOspf
+            | CliMode::RouterRip => dev.shell_mut().mode = CliMode::GlobalConfig,
         },
         Cmd::Logout => logout(dev, actions),
         Cmd::End => {

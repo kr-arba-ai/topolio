@@ -19,7 +19,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let data_dir = args.next().unwrap_or_else(|| "data".into());
     let owner = args.next().unwrap_or_else(|| "user1".into());
-    let labs: [(&str, fn() -> Topology); 9] = [
+    let labs: [(&str, fn() -> Topology); 14] = [
         ("wlab-l2-lacp", lab::lacp_l2_lab),
         ("wlab-l3-svi", lab::l3_svi_lab),
         ("wlab-l3-hsrp", lab::l3_hsrp_lab),
@@ -29,8 +29,13 @@ fn main() {
         ("wlab-srv-web", lab::server_web_lab),
         ("wlab-srv-ntp", lab::server_ntp_lab),
         ("wlab-srv-all", lab::server_all_lab),
+        ("wlab-rt-rip", lab::rip_lab),
+        ("wlab-rt-ospf", lab::ospf_lab),
+        ("wlab-rt-ospf-multi", lab::ospf_multiarea_lab),
+        ("wlab-rt-nat-pat", lab::nat_pat_lab),
+        ("wlab-rt-nat-pool", lab::nat_pool_lab),
     ];
-    // `ONLY=wlab-srv` installs just the labs whose id starts with it.
+    // `ONLY=wlab-rt` installs just the labs whose id starts with it.
     let only = std::env::var("ONLY").unwrap_or_default();
 
     let db = Connection::open(Path::new(&data_dir).join("netsim.db")).expect("open netsim.db");

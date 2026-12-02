@@ -10,6 +10,8 @@ const KIND_COLORS: Record<string, string> = {
   TCP: '#475569',
   HTTP: '#ea580c',
   NTP: '#0d9488',
+  OSPF: '#16a34a',
+  RIP: '#ca8a04',
 };
 
 export function kindColor(kind: string): string {

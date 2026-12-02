@@ -18,6 +18,13 @@ pub const DHCP_CLIENT_PORT: u16 = 68;
 pub const DNS_PORT: u16 = 53;
 pub const HTTP_PORT: u16 = 80;
 pub const NTP_PORT: u16 = 123;
+pub const RIP_PORT: u16 = 520;
+/// IP protocol number of OSPF (it does not ride on UDP or TCP).
+pub const OSPF_PROTOCOL: u8 = 89;
+/// OSPF hellos and flooding on broadcast networks ("all SPF routers").
+pub const ALL_SPF_ROUTERS_IP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 5);
+/// RIP version 2 updates ("all RIP routers").
+pub const ALL_RIP_ROUTERS_IP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 9);
 /// First port a host picks for its own side of a conversation.
 pub const EPHEMERAL_PORT_BASE: u16 = 1025;
 
@@ -172,6 +179,8 @@ pub enum IpPayload {
     Icmp(IcmpMessage),
     Udp(UdpDatagram),
     Tcp(TcpSegment),
+    /// OSPF rides directly on IP (protocol 89). See `ospf.rs`.
+    Ospf(crate::ospf::OspfPacket),
 }
 
 /// A TCP segment. Sequence numbers are relative (start at 0), as packet
@@ -280,6 +289,8 @@ pub enum UdpData {
     Hsrp(HsrpMessage),
     Dns(DnsMessage),
     Ntp(NtpMessage),
+    /// RIP updates and requests (UDP 520). See `rip.rs`.
+    Rip(crate::rip::RipMessage),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,6 +392,8 @@ impl Frame {
                 IpPayload::Udp(UdpDatagram { data: UdpData::Hsrp(_), .. }) => PacketKind::Hsrp,
                 IpPayload::Udp(UdpDatagram { data: UdpData::Dns(_), .. }) => PacketKind::Dns,
                 IpPayload::Udp(UdpDatagram { data: UdpData::Ntp(_), .. }) => PacketKind::Ntp,
+                IpPayload::Udp(UdpDatagram { data: UdpData::Rip(_), .. }) => PacketKind::Rip,
+                IpPayload::Ospf(_) => PacketKind::Ospf,
                 IpPayload::Tcp(TcpSegment { http: Some(_), .. }) => PacketKind::Http,
                 IpPayload::Tcp(_) => PacketKind::Tcp,
             },
@@ -442,6 +455,8 @@ impl Frame {
                         crate::ntp::format_utc(n.transmit_ms)
                     ),
                 },
+                IpPayload::Udp(UdpDatagram { data: UdpData::Rip(r), .. }) => r.summary(p.src, p.dst),
+                IpPayload::Ospf(o) => o.summary(p.src, p.dst),
                 IpPayload::Tcp(t) => match &t.http {
                     Some(HttpMessage::Request { method, host, path }) => format!("{method} http://{host}{path} HTTP/1.0"),
                     Some(HttpMessage::Response { status, reason, body }) => {
@@ -513,6 +528,7 @@ impl Frame {
                     IpPayload::Icmp(_) => "ICMP (1)",
                     IpPayload::Udp(_) => "UDP (17)",
                     IpPayload::Tcp(_) => "TCP (6)",
+                    IpPayload::Ospf(_) => "OSPF (89)",
                 };
                 layers.push(
                     Layer::new("IPv4")
@@ -585,6 +601,11 @@ impl Frame {
                                 .field("Originate timestamp", time(n.originate_ms))
                                 .field("Transmit timestamp", time(n.transmit_ms)),
                         );
+                    }
+                    IpPayload::Ospf(o) => layers.extend(o.layers()),
+                    IpPayload::Udp(UdpDatagram { src_port, dst_port, data: UdpData::Rip(r) }) => {
+                        layers.push(Layer::new("UDP").field("Source port", src_port).field("Destination port", dst_port));
+                        layers.push(r.layer());
                     }
                     IpPayload::Tcp(t) => {
                         layers.push(

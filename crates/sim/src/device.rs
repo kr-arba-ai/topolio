@@ -67,6 +67,8 @@ pub enum Timer {
     BrowserStep { generation: u64 },
     /// Router: ask the NTP servers for the time.
     NtpPoll { generation: u64 },
+    /// Router / layer 3 switch: OSPF, RIP and NAT timers (every second).
+    RoutingTick,
 }
 
 /// Result of one line of console input.
@@ -155,11 +157,13 @@ impl Node {
                 ];
                 if s.is_layer3() {
                     timers.push(Action::Schedule { delay_ms: 1000, timer: Timer::HsrpTick });
+                    timers.push(Action::Schedule { delay_ms: 1000, timer: Timer::RoutingTick });
                 }
                 timers
             }
             Node::Router(_) => vec![
                 Action::Schedule { delay_ms: 1000, timer: Timer::HsrpTick },
+                Action::Schedule { delay_ms: 1000, timer: Timer::RoutingTick },
                 Action::Schedule { delay_ms: crate::ntp::FIRST_POLL_MS, timer: Timer::NtpPoll { generation: 0 } },
             ],
             Node::Pc(_) => Vec::new(),
@@ -167,13 +171,18 @@ impl Node {
     }
 
     /// Called after the topology re-derived which ports are up.
-    pub fn links_updated(&mut self) -> Vec<Action> {
+    pub fn links_updated(&mut self, now: u64) -> Vec<Action> {
         match self {
             Node::Router(r) => {
                 r.refresh_subinterfaces();
-                Vec::new()
+                let actions = r.routing_check(now);
+                r.to_wire(actions)
             }
-            Node::Switch(s) => s.refresh_svis(),
+            Node::Switch(s) => {
+                let mut actions = s.refresh_svis();
+                actions.extend(s.routing_check(now));
+                actions
+            }
             Node::Pc(p) => p.links_updated(),
         }
     }

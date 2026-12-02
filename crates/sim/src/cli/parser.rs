@@ -108,6 +108,54 @@ pub enum Cmd {
     ShowClock,
     ShowNtpStatus,
     ShowNtpAssociations,
+    // dynamic routing
+    RouterOspf,
+    NoRouterOspf,
+    RouterRip,
+    NoRouterRip,
+    OspfNetwork,
+    NoOspfNetwork,
+    OspfRouterId,
+    NoOspfRouterId,
+    PassiveInterface,
+    NoPassiveInterface,
+    RipVersion,
+    NoRipVersion,
+    RipNetwork,
+    NoRipNetwork,
+    AutoSummary,
+    NoAutoSummary,
+    IpOspfCost,
+    NoIpOspfCost,
+    IpOspfPriority,
+    NoIpOspfPriority,
+    ShowIpProtocols,
+    ShowIpOspf,
+    ShowIpOspfNeighbor,
+    ShowIpOspfInterfaceBrief,
+    ShowIpOspfDatabase,
+    ShowIpRipDatabase,
+    ClearIpOspfProcess,
+    // NAT and access lists (routers)
+    NatInside,
+    NatOutside,
+    NoNatInside,
+    NoNatOutside,
+    NatStatic,
+    NoNatStatic,
+    NatListPool,
+    NatListPoolOverload,
+    NatListInterfaceOverload,
+    NoNatList,
+    NatPool,
+    NoNatPool,
+    AccessListPermit,
+    AccessListDeny,
+    NoAccessList,
+    ShowIpNatTranslations,
+    ShowIpNatStatistics,
+    ShowAccessLists,
+    ClearIpNatTranslations,
 }
 
 /// One token of a command pattern. The `&str`s are `?` help texts.
@@ -503,13 +551,155 @@ static INTERFACE_COMMON: &[Spec] = &[
     spec(Cmd::Do, &[DO, Line("Exec Command")]),
 ];
 
+// ----- dynamic routing ---------------------------------------------------
+
+const ROUTER: Tok = Kw("router", "Enable a routing process");
+const OSPF: Tok = Kw("ospf", "Open Shortest Path First (OSPF)");
+const RIP: Tok = Kw("rip", "Routing Information Protocol (RIP)");
+const PROCESS_ID: Tok = Num(1, 65535, "Process ID");
+const PASSIVE: Tok = Kw("passive-interface", "Suppress routing updates on an interface");
+const PASSIVE_IFACE: Tok = Word("Interface name, e.g. GigabitEthernet0/1 or vlan10");
+const NETWORK: Tok = Kw("network", "Enable routing on an IP network");
+const AREA: Tok = Kw("area", "Set the OSPF area ID");
+const AREA_ID: Tok = Num(0, 4_294_967_295, "OSPF area ID as a decimal value");
+
+/// `router ospf` / `router rip`, on routers and layer 3 switches.
+static ROUTING_GLOBAL: &[Spec] = &[
+    spec(Cmd::RouterOspf, &[ROUTER, OSPF, PROCESS_ID]),
+    spec(Cmd::NoRouterOspf, &[NO, ROUTER, OSPF, PROCESS_ID]),
+    spec(Cmd::RouterRip, &[ROUTER, RIP]),
+    spec(Cmd::NoRouterRip, &[NO, ROUTER, RIP]),
+];
+
+static ROUTER_MODE_COMMON: &[Spec] = &[
+    spec(Cmd::PassiveInterface, &[PASSIVE, PASSIVE_IFACE]),
+    spec(Cmd::NoPassiveInterface, &[NO, PASSIVE, PASSIVE_IFACE]),
+    spec(Cmd::Exit, &[Kw("exit", "Exit from routing protocol configuration mode")]),
+    spec(Cmd::End, &[CONFIG_END]),
+    spec(Cmd::Do, &[DO, Line("Exec Command")]),
+];
+
+static OSPF_ROUTER: &[Spec] = &[
+    spec(Cmd::OspfNetwork, &[NETWORK, Ip("Network number"), Ip("OSPF wild card bits"), AREA, AREA_ID]),
+    spec(Cmd::NoOspfNetwork, &[NO, NETWORK, Ip("Network number"), Ip("OSPF wild card bits"), AREA, AREA_ID]),
+    spec(Cmd::OspfRouterId, &[Kw("router-id", "router-id for this OSPF process"), Ip("OSPF router-id in IP address format")]),
+    spec(Cmd::NoOspfRouterId, &[NO, Kw("router-id", "router-id for this OSPF process")]),
+];
+
+static RIP_ROUTER: &[Spec] = &[
+    spec(Cmd::RipVersion, &[Kw("version", "Set routing protocol version"), Num(1, 2, "version")]),
+    spec(Cmd::NoRipVersion, &[NO, Kw("version", "Set routing protocol version")]),
+    spec(Cmd::RipNetwork, &[NETWORK, Ip("Network number")]),
+    spec(Cmd::NoRipNetwork, &[NO, NETWORK, Ip("Network number")]),
+    spec(Cmd::AutoSummary, &[Kw("auto-summary", "Enable automatic network number summarization")]),
+    spec(Cmd::NoAutoSummary, &[NO, Kw("auto-summary", "Enable automatic network number summarization")]),
+];
+
+const IF_IP: Tok = Kw("ip", "Interface Internet Protocol config commands");
+const IF_OSPF: Tok = Kw("ospf", "OSPF interface commands");
+const OSPF_COST: Tok = Kw("cost", "Interface cost");
+const OSPF_PRIORITY: Tok = Kw("priority", "Router priority");
+
+static OSPF_INTERFACE: &[Spec] = &[
+    spec(Cmd::IpOspfCost, &[IF_IP, IF_OSPF, OSPF_COST, Num(1, 65535, "Cost")]),
+    spec(Cmd::NoIpOspfCost, &[NO, IF_IP, IF_OSPF, OSPF_COST]),
+    spec(Cmd::IpOspfPriority, &[IF_IP, IF_OSPF, OSPF_PRIORITY, Num(0, 255, "Priority")]),
+    spec(Cmd::NoIpOspfPriority, &[NO, IF_IP, IF_OSPF, OSPF_PRIORITY]),
+];
+
+const SHOW_OSPF: Tok = Kw("ospf", "OSPF information");
+
+static ROUTING_EXEC: &[Spec] = &[
+    spec(Cmd::ShowIpProtocols, &[SHOW, SHOW_IP, Kw("protocols", "IP routing protocol process parameters and statistics")]),
+    spec(Cmd::ShowIpOspf, &[SHOW, SHOW_IP, SHOW_OSPF]),
+    spec(Cmd::ShowIpOspfNeighbor, &[SHOW, SHOW_IP, SHOW_OSPF, Kw("neighbor", "Neighbor list")]),
+    spec(
+        Cmd::ShowIpOspfInterfaceBrief,
+        &[SHOW, SHOW_IP, SHOW_OSPF, Kw("interface", "Interface information"), Kw("brief", "Brief summary of OSPF interfaces")],
+    ),
+    spec(Cmd::ShowIpOspfDatabase, &[SHOW, SHOW_IP, SHOW_OSPF, Kw("database", "Database summary")]),
+    spec(Cmd::ShowIpRipDatabase, &[SHOW, SHOW_IP, Kw("rip", "IP RIP show commands"), Kw("database", "IP RIP database")]),
+];
+
+static ROUTING_PRIV: &[Spec] = &[spec(
+    Cmd::ClearIpOspfProcess,
+    &[CLEAR, Kw("ip", "IP"), Kw("ospf", "OSPF clear commands"), Kw("process", "Reset OSPF process")],
+)];
+
+// ----- NAT and access lists ----------------------------------------------
+
+const NAT: Tok = Kw("nat", "NAT configuration commands");
+const NAT_INSIDE: Tok = Kw("inside", "Inside address translation");
+const SOURCE: Tok = Kw("source", "Source address translation");
+const ACL_NUMBER: Tok = Num(1, 99, "IP standard access list");
+const PERMIT: Tok = Kw("permit", "Specify packets to forward");
+const DENY: Tok = Kw("deny", "Specify packets to reject");
+const ACCESS_LIST: Tok = Kw("access-list", "Add an access list entry");
+
+static NAT_GLOBAL: &[Spec] = &[
+    spec(Cmd::NatStatic, &[IP_ROUTE[0], NAT, NAT_INSIDE, SOURCE, Kw("static", "Specify static local->global mapping"), Ip("Inside local IP address"), Ip("Inside global IP address")]),
+    spec(Cmd::NoNatStatic, &[NO, IP_ROUTE[0], NAT, NAT_INSIDE, SOURCE, Kw("static", "Specify static local->global mapping"), Ip("Inside local IP address"), Ip("Inside global IP address")]),
+    spec(Cmd::NatListPool, &[IP_ROUTE[0], NAT, NAT_INSIDE, SOURCE, Kw("list", "Specify access list describing local addresses"), ACL_NUMBER, Kw("pool", "Name pool of global addresses"), Word("Pool name for global addresses")]),
+    spec(Cmd::NatListPoolOverload, &[IP_ROUTE[0], NAT, NAT_INSIDE, SOURCE, Kw("list", "Specify access list describing local addresses"), ACL_NUMBER, Kw("pool", "Name pool of global addresses"), Word("Pool name for global addresses"), Kw("overload", "Overload an address translation")]),
+    spec(Cmd::NatListInterfaceOverload, &[IP_ROUTE[0], NAT, NAT_INSIDE, SOURCE, Kw("list", "Specify access list describing local addresses"), ACL_NUMBER, Kw("interface", "Specify interface for global address"), Iface, Kw("overload", "Overload an address translation")]),
+    spec(Cmd::NoNatList, &[NO, IP_ROUTE[0], NAT, NAT_INSIDE, SOURCE, Kw("list", "Specify access list describing local addresses"), ACL_NUMBER, Line("Rest of the rule")]),
+    spec(Cmd::NatPool, &[IP_ROUTE[0], NAT, Kw("pool", "Define pool of addresses"), Word("Pool name"), Ip("Start IP address"), Ip("End IP address"), Kw("netmask", "Specify the network mask"), Ip("Network mask")]),
+    spec(Cmd::NoNatPool, &[NO, IP_ROUTE[0], NAT, Kw("pool", "Define pool of addresses"), Word("Pool name")]),
+    spec(Cmd::AccessListPermit, &[ACCESS_LIST, ACL_NUMBER, PERMIT, Ip("Address to match")]),
+    spec(Cmd::AccessListPermit, &[ACCESS_LIST, ACL_NUMBER, PERMIT, Ip("Address to match"), Ip("Wildcard bits")]),
+    spec(Cmd::AccessListPermit, &[ACCESS_LIST, ACL_NUMBER, PERMIT, Kw("any", "Any source host")]),
+    spec(Cmd::AccessListPermit, &[ACCESS_LIST, ACL_NUMBER, PERMIT, Kw("host", "A single host address"), Ip("Host address")]),
+    spec(Cmd::AccessListDeny, &[ACCESS_LIST, ACL_NUMBER, DENY, Ip("Address to match")]),
+    spec(Cmd::AccessListDeny, &[ACCESS_LIST, ACL_NUMBER, DENY, Ip("Address to match"), Ip("Wildcard bits")]),
+    spec(Cmd::AccessListDeny, &[ACCESS_LIST, ACL_NUMBER, DENY, Kw("any", "Any source host")]),
+    spec(Cmd::AccessListDeny, &[ACCESS_LIST, ACL_NUMBER, DENY, Kw("host", "A single host address"), Ip("Host address")]),
+    spec(Cmd::NoAccessList, &[NO, ACCESS_LIST, ACL_NUMBER]),
+];
+
+static NAT_INTERFACE: &[Spec] = &[
+    spec(Cmd::NatInside, &[IF_IP, NAT, Kw("inside", "Inside interface for address translation")]),
+    spec(Cmd::NatOutside, &[IF_IP, NAT, Kw("outside", "Outside interface for address translation")]),
+    spec(Cmd::NoNatInside, &[NO, IF_IP, NAT, Kw("inside", "Inside interface for address translation")]),
+    spec(Cmd::NoNatOutside, &[NO, IF_IP, NAT, Kw("outside", "Outside interface for address translation")]),
+];
+
+const SHOW_NAT: Tok = Kw("nat", "IP NAT information");
+
+static NAT_EXEC: &[Spec] = &[
+    spec(Cmd::ShowIpNatTranslations, &[SHOW, SHOW_IP, SHOW_NAT, Kw("translations", "Translation entries")]),
+    spec(Cmd::ShowIpNatStatistics, &[SHOW, SHOW_IP, SHOW_NAT, Kw("statistics", "Translation statistics")]),
+    spec(Cmd::ShowAccessLists, &[SHOW, Kw("access-lists", "List access lists")]),
+];
+
+static NAT_PRIV: &[Spec] = &[spec(
+    Cmd::ClearIpNatTranslations,
+    &[CLEAR, Kw("ip", "IP"), Kw("nat", "Clear NAT"), Kw("translation", "Clear dynamic translation"), Kw("*", "Delete all dynamic translations")],
+)];
+
 pub fn specs_for(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
     use Platform::*;
     let groups: &[&'static [Spec]] = match (platform, mode) {
-        (Router, CliMode::UserExec) => &[EXEC_COMMON, ROUTER_EXEC, STANDBY_EXEC, CLOCK_EXEC],
-        (Router, CliMode::PrivExec) => &[EXEC_COMMON, ROUTER_EXEC, STANDBY_EXEC, CLOCK_EXEC, PRIV_ONLY, ROUTER_PRIV],
-        (Router, CliMode::GlobalConfig) => &[GLOBAL_COMMON, ROUTER_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL, CLOCK_GLOBAL],
-        (Router, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => &[ROUTER_INTERFACE, IP_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON],
+        (Router, CliMode::UserExec) => &[EXEC_COMMON, ROUTER_EXEC, ROUTING_EXEC, NAT_EXEC, STANDBY_EXEC, CLOCK_EXEC],
+        (Router, CliMode::PrivExec) => &[
+            EXEC_COMMON,
+            ROUTER_EXEC,
+            ROUTING_EXEC,
+            NAT_EXEC,
+            STANDBY_EXEC,
+            CLOCK_EXEC,
+            PRIV_ONLY,
+            ROUTER_PRIV,
+            ROUTING_PRIV,
+            NAT_PRIV,
+        ],
+        (Router, CliMode::GlobalConfig) => {
+            &[GLOBAL_COMMON, ROUTER_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL, CLOCK_GLOBAL, ROUTING_GLOBAL, NAT_GLOBAL]
+        }
+        (Router, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => {
+            &[ROUTER_INTERFACE, IP_INTERFACE, OSPF_INTERFACE, NAT_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON]
+        }
+        (Router | L3Switch, CliMode::RouterOspf) => &[OSPF_ROUTER, ROUTER_MODE_COMMON],
+        (Router | L3Switch, CliMode::RouterRip) => &[RIP_ROUTER, ROUTER_MODE_COMMON],
         (Router, CliMode::DhcpConfig(_)) | (L3Switch, CliMode::DhcpConfig(_)) => &[DHCP_CONFIG],
         (Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC],
         (Switch, CliMode::PrivExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, PRIV_ONLY, SWITCH_PRIV],
@@ -517,21 +707,23 @@ pub fn specs_for(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
         (Switch | L3Switch, CliMode::InterfaceConfig(_) | CliMode::InterfaceRange) => &[SWITCH_INTERFACE, CHANNEL_INTERFACE, INTERFACE_COMMON],
         (Switch | L3Switch, CliMode::PortChannelConfig(_)) => &[SWITCH_INTERFACE, INTERFACE_COMMON],
         (Switch | L3Switch, CliMode::VlanConfig(_)) => &[VLAN_CONFIG],
-        (L3Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, ROUTER_EXEC, STANDBY_EXEC],
+        (L3Switch, CliMode::UserExec) => &[EXEC_COMMON, SWITCH_EXEC, CHANNEL_EXEC, ROUTER_EXEC, ROUTING_EXEC, STANDBY_EXEC],
         (L3Switch, CliMode::PrivExec) => &[
             EXEC_COMMON,
             SWITCH_EXEC,
             CHANNEL_EXEC,
             ROUTER_EXEC,
+            ROUTING_EXEC,
             STANDBY_EXEC,
             PRIV_ONLY,
             SWITCH_PRIV,
             ROUTER_PRIV,
+            ROUTING_PRIV,
         ],
         (L3Switch, CliMode::GlobalConfig) => {
-            &[GLOBAL_COMMON, SWITCH_GLOBAL, PORT_CHANNEL_GLOBAL, L3_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL]
+            &[GLOBAL_COMMON, SWITCH_GLOBAL, PORT_CHANNEL_GLOBAL, L3_GLOBAL, ROUTE_NEXT_HOP, DHCP_GLOBAL, ROUTING_GLOBAL]
         }
-        (L3Switch, CliMode::SviConfig(_)) => &[IP_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON],
+        (L3Switch, CliMode::SviConfig(_)) => &[IP_INTERFACE, OSPF_INTERFACE, HSRP_INTERFACE, INTERFACE_COMMON],
         _ => &[],
     };
     groups.iter().flat_map(|g| g.iter()).collect()
@@ -830,7 +1022,7 @@ mod tests {
     fn help_and_complete() {
         let specs = specs_for(Platform::Router, CliMode::PrivExec);
         let h = help(&specs, "show ip ", &[]).unwrap();
-        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["dhcp", "interface", "route"]);
+        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["dhcp", "interface", "nat", "ospf", "protocols", "rip", "route"]);
         assert_eq!(complete(&specs, "conf", &[]).as_deref(), Some("configure "));
         assert_eq!(complete(&specs, "c", &[]), None);
     }

@@ -542,6 +542,7 @@ impl Switch {
         let Some(engine) = self.l3.as_mut() else { return false };
         let name = engine.interfaces.remove(i).name;
         engine.remove_hsrp_iface(&name);
+        engine.forget_iface_settings(&name);
         engine.rt.arp.clear();
         true
     }
@@ -618,6 +619,13 @@ impl Switch {
             }
         }
         out
+    }
+
+    /// Lets the routing engine's protocols react to SVI or config changes.
+    pub fn routing_check(&mut self, now: u64) -> Vec<Action> {
+        let Some(engine) = self.l3.as_mut() else { return Vec::new() };
+        let actions = engine.routing_check(now);
+        self.engine_out(actions, now)
     }
 
     /// Hands a frame to the routing engine on the SVI of `vlan`.
@@ -791,7 +799,7 @@ impl Switch {
         let mut actions = Vec::new();
         match timer {
             Timer::LacpTick => self.lacp_tick(now, &mut actions),
-            Timer::PingStep { .. } | Timer::HsrpTick => {
+            Timer::PingStep { .. } | Timer::HsrpTick | Timer::RoutingTick => {
                 if let Some(engine) = self.l3.as_mut() {
                     let out = engine.on_timer(timer, now);
                     actions.extend(self.engine_out(out, now));

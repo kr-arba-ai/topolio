@@ -187,9 +187,17 @@ impl IosDevice for Switch {
                 let Some(svi) = self.svi(vlan) else { return };
                 self.delegate(cmd, args, CliMode::InterfaceConfig(svi), now, actions);
             }
+            Cmd::IpOspfCost | Cmd::NoIpOspfCost | Cmd::IpOspfPriority | Cmd::NoIpOspfPriority => {
+                let CliMode::SviConfig(vlan) = mode else { return };
+                let Some(svi) = self.svi(vlan) else { return };
+                self.delegate(cmd, args, CliMode::InterfaceConfig(svi), now, actions);
+            }
             Cmd::DhcpNetwork | Cmd::DhcpDefaultRouter | Cmd::DhcpDnsServer => {
                 self.delegate(cmd, args, mode, now, actions)
             }
+            // `router ospf` / `router rip` sub-commands run in the engine's
+            // matching mode.
+            _ if matches!(mode, CliMode::RouterOspf | CliMode::RouterRip) => self.delegate(cmd, args, mode, now, actions),
             // Routing table, ARP, ping, static routes, DHCP pools, HSRP status.
             _ => self.delegate(cmd, args, CliMode::GlobalConfig, now, actions),
         }
@@ -243,6 +251,7 @@ impl IosDevice for Switch {
                 }
                 None => out.push_str(" no ip address\n"),
             }
+            engine.ospf_iface_config_lines(&svi.name, out);
             engine.hsrp_config_lines(&svi.name, out);
             if !svi.admin_up {
                 out.push_str(" shutdown\n");
@@ -276,7 +285,7 @@ impl IosDevice for Switch {
 
     fn show_version(&self) -> String {
         let (model, build) = if self.is_layer3() {
-            (L3_SWITCH_MODEL, "VLANs, 802.1Q trunks, STP/RSTP, EtherChannel (LACP), SVIs, ip routing, HSRP, DHCP server")
+            (L3_SWITCH_MODEL, "VLANs, 802.1Q trunks, STP/RSTP, EtherChannel (LACP), SVIs, ip routing, OSPF, RIP, HSRP, DHCP server")
         } else {
             (SWITCH_MODEL, "VLANs, 802.1Q trunks, MAC learning, STP/RSTP, EtherChannel (LACP)")
         };
@@ -306,8 +315,8 @@ impl Switch {
         engine.shell.mode = engine_mode;
         let mut out = Vec::new();
         <Router as IosDevice>::run_own(engine, cmd, args, now, &mut out);
-        if let CliMode::DhcpConfig(pool) = engine.shell.mode {
-            self.shell.mode = CliMode::DhcpConfig(pool);
+        if let m @ (CliMode::DhcpConfig(_) | CliMode::RouterOspf | CliMode::RouterRip) = engine.shell.mode {
+            self.shell.mode = m;
         }
         engine.shell.mode = CliMode::PrivExec;
         actions.extend(self.engine_out(out, now));

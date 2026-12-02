@@ -41,6 +41,10 @@ pub enum CliMode {
     PortChannelConfig(u16),
     /// `interface range fa0/1 - 4`: the ports are in [`IosShell::range`].
     InterfaceRange,
+    /// `router ospf N`.
+    RouterOspf,
+    /// `router rip`.
+    RouterRip,
 }
 
 /// Which command set a device understands.
@@ -126,6 +130,8 @@ pub trait IosDevice {
                 | CliMode::SviConfig(_)
                 | CliMode::PortChannelConfig(_)
                 | CliMode::InterfaceRange
+                | CliMode::RouterOspf
+                | CliMode::RouterRip
         )
     }
 }

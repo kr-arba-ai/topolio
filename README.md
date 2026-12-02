@@ -62,14 +62,18 @@ crates/sim      시뮬레이션 엔진 (네트워크/HTTP를 모르는 순수 Ru
   packet.rs       이더넷 프레임, ARP, IPv4, ICMP
   interface.rs    모든 장치가 쓰는 포트(이름, MAC, 주소, 링크 상태)
   device.rs       장치 공통: Action/Timer, 장치 종류별 분기(Node)
-  router.rs       라우터: 라우팅 테이블, ARP, 포워딩, ping
+  router.rs       라우터: 라우팅 테이블(관리 거리), ARP, 포워딩, ping
+  ospf.rs         OSPF: Hello/DR 선출, DBD·LSR·LSU·LSAck, Router/Summary LSA, area별 SPF, ABR
+  rip.rs          RIP v1/v2: 30초 업데이트, 트리거 업데이트, split horizon, auto-summary
+  nat.rs          NAT/PAT(static, pool, overload)와 표준 access-list
   switch.rs       스위치: MAC 학습, 포워딩/플러딩, 스패닝 트리 결과 적용
   stp.rs          스패닝 트리 계산 (루트 선출, 포트 역할, 루프 차단)
   pc.rs           PC: IP 설정, 명령 프롬프트(ping, tracert, ipconfig, arp, cls)
   cli/            IOS 스타일 CLI, 라우터·스위치 공용
                     parser: 문법·약어·? 도움말·Tab 완성 / commands·show: 공통 명령
                     router·switch: 장비별 명령
-  topology.rs     장치·케이블·시뮬레이션 시계·이벤트 큐·콘솔 기록
+  topology/       장치·케이블·시뮬레이션 시계·이벤트 큐·콘솔 기록 (mod.rs), 링크 상태(links.rs), 시나리오 테스트(tests.rs)
+  lab/            실습 토폴로지 (lab.rs + servers.rs, routing.rs)
   view.rs         클라이언트로 보내는 읽기 전용 스냅샷
 crates/server   axum 서버
   domain.rs       사용자 → 워크스페이스 → 토폴로지 식별자
@@ -139,6 +143,24 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
   `no standby N [preempt]`, `show standby [brief]`. Hello 3초 / Hold 10초, Speak → Standby/Active 선출(우선순위, 같으면 IP 큰 쪽),
   Active가 가상 MAC `0000.0c07.acNN`으로 ARP에 답하고 Hello를 보냅니다. Active가 10초 동안 안 보이면 Standby가 넘겨받고,
   preempt면 우선순위 높은 쪽이 돌아오자마자 Coup로 되찾습니다. 상태가 바뀌면 `%HSRP-6-STATECHANGE` 메시지
+- 동적 라우팅 (라우터, L3 스위치). `show ip route`에 코드 `O`, `O IA`, `R`와 `[관리 거리/메트릭] via 다음홉, 경과 시간, 인터페이스`가 나오고,
+  같은 경로는 관리 거리가 낮은 쪽(연결 0, static 1, OSPF 110, RIP 120)만 설치됩니다. `show ip protocols`
+  - OSPF: `router ospf N`, `network 주소 와일드카드 area N`, `router-id`, `passive-interface 인터페이스`, 인터페이스의
+    `ip ospf cost N` / `ip ospf priority N`, `clear ip ospf process`, `show ip ospf [neighbor | interface brief | database]`.
+    Hello 10초 / Dead 40초(새 이웃에게는 바로 Hello로 답해 금방 수렴), area·마스크가 맞아야 이웃. 세그먼트마다 DR/BDR 선출
+    (우선순위 → router-id, 대기 타이머 없이 바로), DR/BDR과만 FULL, 나머지는 2WAY/DROTHER. DBD → LSR → LSU → LSAck로 동기화.
+    다중 area: 두 area 이상에 걸친 라우터가 ABR이 되어 각 area의 네트워크를 Type 3 Summary LSA로 다른 area에 알리고(`O IA`),
+    ABR은 백본(area 0)에서 들은 요약만 씁니다. 가상 링크, stub/NSSA, 재분배(E1/E2), 인증은 없음
+  - RIP: `router rip`, `version 1|2`, `network 클래스풀주소`, `no auto-summary`, `passive-interface`, `show ip rip database`.
+    v2는 224.0.0.9 멀티캐스트(마스크 포함), v1은 브로드캐스트. 30초마다 전체 테이블, 바뀌면 바로 트리거 업데이트,
+    split horizon, 180초 무응답이면 16(도달 불가) 후 240초에 삭제. 인터페이스가 내려가면 바로 16으로 알림
+- NAT/PAT (라우터): 인터페이스 `ip nat inside|outside`, `access-list 1-99 permit|deny 주소 [와일드카드] | any | host 주소`,
+  `ip nat inside source static 안쪽 바깥`, `ip nat pool 이름 시작 끝 netmask 마스크`,
+  `ip nat inside source list N pool 이름 [overload]`, `ip nat inside source list N interface 인터페이스 overload`,
+  `show ip nat translations`, `show ip nat statistics`, `show access-lists`, `clear ip nat translation *`.
+  안→밖은 라우팅 후 출발지 변환, 밖→안은 변환 후 라우팅. ICMP는 ID, TCP/UDP는 포트로 구분하고 PAT는 원래 포트가 비어 있으면 그대로,
+  아니면 1024부터 씁니다. 풀이 바닥나면 패킷을 버립니다. 바깥 인터페이스에서 풀·static 주소의 ARP에 라우터가 대신 응답합니다.
+  유휴 시간 ICMP 60초, UDP 5분, TCP 24시간. (access-list는 NAT 대상 선택용이고 `ip access-group` 필터링은 아직 없음)
 - 라우터 서브인터페이스(router-on-a-stick): `interface g0/0.10`, `encapsulation dot1Q 10`, `ip address ...`
 - DHCP 서버(라우터): `ip dhcp excluded-address A [B]`, `ip dhcp pool NAME` → `network`, `default-router`,
   `dns-server`, `show ip dhcp binding`. 서브인터페이스까지 라우터가 붙은 모든 서브넷에 주소를 나눠 줍니다(릴레이 없음, 임대 무기한)
@@ -157,6 +179,12 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
     - `wlab-l3-lacp` L3 스위치 LACP 실습: L3 스위치 2대 Port-channel(LACP) 트렁크 + VLAN 99 SVI 정적 경로
     - `wlab-srv-dns`, `wlab-srv-dhcp`, `wlab-srv-web`, `wlab-srv-ntp`, `wlab-srv-all` 서버 실습 1~5: PC - SW1 - R1,
       스위치에 DNS(.10)·DHCP(.11)·WEB(.20)·NTP(.40) 서버. `ONLY=wlab-srv`를 붙이면 서버 실습만 설치합니다
+    - `wlab-rt-rip` RIP v2 실습: R1-R2-R3 일렬, 장애 시 즉시 경로 철회, auto-summary·버전 실험
+    - `wlab-rt-ospf` OSPF 단일 area 실습: 라우터 3대 삼각형, `ip ospf cost`로 경로 바꾸기, 링크 장애 전환
+    - `wlab-rt-ospf-multi` OSPF 다중 area 실습: area 1 - 0 - 2, ABR 2대, 백본 LAN에서 L3 스위치와 DR/BDR 선출, `O IA`
+    - `wlab-rt-nat-pat` NAT 실습 1: PAT(바깥 인터페이스 overload) + 안쪽 웹 서버 Static NAT, ISP 너머 웹 서버
+    - `wlab-rt-nat-pool` NAT 실습 2: 주소 2개짜리 풀로 Dynamic NAT, 세 번째 PC 실패 → overload로 해결.
+      `ONLY=wlab-rt`를 붙이면 라우팅·NAT 실습만 설치합니다
 - 서버 SV-100 (FastEthernet0, `crates/sim/src/services.rs`, `pc/apps.rs`): 토폴로지 안에서만 동작하는 가상 서버입니다.
   호스트 PC의 포트를 열지 않고, 요청도 응답도 시뮬레이션 패킷입니다. 창의 "서비스" 탭에서 서비스별 On/Off와 데이터를 입력합니다
   - DNS(UDP 53): A 레코드(이름 → 주소). 없는 이름은 NXDOMAIN
@@ -172,7 +200,7 @@ Rust 서버는 기계어 바이너리로 컴파일되므로 소스가 배포되�
   (CLI 설정은 제외), 되돌리면 링크 상태와 스패닝 트리도 다시 계산됩니다. 서버에 있어서 같은 토폴로지를 연 사람이 함께 씁니다
 - 캔버스: 빈 곳을 끌거나 휠 버튼으로 끌면 화면 이동, 마우스 휠로 확대/축소(25~300%), 오른쪽 아래에서 100%/화면 맞춤
 - 라우터의 첫 ping은 ARP 때문에 `.!!!!`, 이후 `!!!!!`. PC는 ARP 동안 패킷을 잡아 두므로 첫 ping도 성공합니다
-- 패킷 이벤트 목록(브라우저에 누적, 최대 5000개), 종류별 필터(ARP·ICMP·DHCP·STP·LACP·HSRP·DNS·TCP·HTTP·NTP 버튼은 항상 보임), 애니메이션 on/off, 클릭하면 계층별 상세
+- 패킷 이벤트 목록(브라우저에 누적, 최대 5000개), 종류별 필터(ARP·ICMP·DHCP·STP·LACP·HSRP·DNS·TCP·HTTP·NTP·OSPF·RIP 버튼은 항상 보임), 애니메이션 on/off, 클릭하면 계층별 상세
 - 저장: 저장 버튼 / Ctrl+S, 변경 후 5초 뒤 자동 저장. 서버를 재시작해도 장치·케이블·CLI 설정이 그대로 복원됩니다
   (ARP 테이블, 콘솔 기록, CLI 모드처럼 실제 장비 재부팅 시 사라지는 것은 저장하지 않습니다)
 - 보기 설정(상단 톱니바퀴): 노드 크기, 격자에 맞추기(캔버스 도구 버튼 / 단축키 G), 격자 간격, 포트 이름, 패킷 애니메이션.

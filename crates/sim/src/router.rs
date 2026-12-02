@@ -25,6 +25,8 @@ pub const PING_COUNT: u16 = 5;
 /// prints "timeout is 2 seconds"; the simulation is slowed down so packets
 /// can be watched, so the real wait is longer to cover several hops.
 pub const PING_TIMEOUT_MS: u64 = 6000;
+/// Routing protocols and NAT check their timers this often.
+pub const ROUTING_TICK_MS: u64 = 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RouteTarget {
@@ -44,16 +46,18 @@ pub enum RouteSource {
     Connected,
     Local,
     Static,
+    Rip,
+    Ospf,
 }
 
 impl RouteSource {
-    /// Higher wins when two routes have the same prefix length
-    /// (stands in for administrative distance).
-    fn preference(self) -> u8 {
+    /// Administrative distance: for the same prefix the lowest wins.
+    pub fn distance(self) -> u8 {
         match self {
-            RouteSource::Local => 3,
-            RouteSource::Connected => 2,
+            RouteSource::Local | RouteSource::Connected => 0,
             RouteSource::Static => 1,
+            RouteSource::Ospf => crate::ospf::DISTANCE,
+            RouteSource::Rip => crate::rip::DISTANCE,
         }
     }
 }
@@ -66,6 +70,24 @@ pub struct Route {
     pub mask: Ipv4Addr,
     pub iface: Option<usize>,
     pub next_hop: Option<Ipv4Addr>,
+    /// Hop count (RIP) or cost (OSPF); 0 for the others.
+    pub metric: u32,
+    /// When a dynamic route was learned (for its age in `show ip route`).
+    pub since: Option<u64>,
+    /// OSPF inter-area route (`O IA`).
+    pub inter_area: bool,
+}
+
+impl Route {
+    fn simple(source: RouteSource, network: Ipv4Addr, mask: Ipv4Addr, iface: Option<usize>, next_hop: Option<Ipv4Addr>) -> Self {
+        Route { source, network, mask, iface, next_hop, metric: 0, since: None, inter_area: false }
+    }
+}
+
+/// `hh:mm:ss`, as IOS prints ages and timers.
+pub fn hms(ms: u64) -> String {
+    let s = ms / 1000;
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +120,9 @@ pub struct RouterRuntime {
     pub hsrp: BTreeMap<(String, u8), crate::hsrp::HsrpRuntime>,
     /// Software clock and NTP client state (see `ntp.rs`).
     pub clock: crate::ntp::ClockRuntime,
+    pub ospf: crate::ospf::OspfRuntime,
+    pub rip: crate::rip::RipRuntime,
+    pub nat: crate::nat::NatRuntime,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -120,6 +145,21 @@ pub struct Router {
     /// `ntp server ...` and `clock timezone ...`.
     #[serde(default, skip_serializing_if = "NtpConfig::is_default")]
     pub ntp: NtpConfig,
+    /// `router ospf` (see `ospf.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ospf: Option<crate::ospf::OspfConfig>,
+    /// `ip ospf cost/priority` per interface name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ospf_ifaces: BTreeMap<String, crate::ospf::OspfIfaceConfig>,
+    /// `router rip` (see `rip.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rip: Option<crate::rip::RipConfig>,
+    /// NAT settings (see `nat.rs`).
+    #[serde(default, skip_serializing_if = "crate::nat::NatConfig::is_empty")]
+    pub nat: crate::nat::NatConfig,
+    /// Standard numbered access lists (`access-list 1 permit ...`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub acls: BTreeMap<u16, Vec<crate::nat::AclEntry>>,
     #[serde(skip)]
     pub rt: RouterRuntime,
 }
@@ -144,6 +184,11 @@ impl Router {
             hsrp: Vec::new(),
             ip_routing: true,
             ntp: NtpConfig::default(),
+            ospf: None,
+            ospf_ifaces: BTreeMap::new(),
+            rip: None,
+            nat: crate::nat::NatConfig::default(),
+            acls: BTreeMap::new(),
             rt: RouterRuntime::default(),
         }
     }
@@ -160,8 +205,21 @@ impl Router {
             hsrp: Vec::new(),
             ip_routing: false,
             ntp: NtpConfig::default(),
+            ospf: None,
+            ospf_ifaces: BTreeMap::new(),
+            rip: None,
+            nat: crate::nat::NatConfig::default(),
+            acls: BTreeMap::new(),
             rt: RouterRuntime::default(),
         }
+    }
+
+    /// Interfaces or configuration changed: routing protocols react.
+    pub fn routing_check(&mut self, now: u64) -> Vec<Action> {
+        let mut actions = Vec::new();
+        self.ospf_check(now, &mut actions);
+        self.rip_check(now, &mut actions);
+        actions
     }
 
     /// Routes and sends a packet this router originates (NTP requests).
@@ -216,9 +274,17 @@ impl Router {
             return;
         }
         let before: Vec<String> = self.interfaces.iter().map(|i| i.name.clone()).collect();
-        self.interfaces.remove(index);
+        let name = self.interfaces.remove(index).name;
+        self.forget_iface_settings(&name);
         self.static_routes.retain(|r| r.target != RouteTarget::Interface(index));
         self.renumber(&before);
+    }
+
+    /// Drops per-interface settings kept by name (OSPF cost, NAT role).
+    pub fn forget_iface_settings(&mut self, name: &str) {
+        self.ospf_ifaces.remove(name);
+        self.nat.inside.retain(|n| n != name);
+        self.nat.outside.retain(|n| n != name);
     }
 
     /// Re-points static routes and ARP entries after interfaces moved.
@@ -273,44 +339,63 @@ impl Router {
         let mut routes = Vec::new();
         for (i, ifc) in self.interfaces.iter().enumerate() {
             let (true, Some(a)) = (ifc.oper_up, ifc.addr) else { continue };
-            routes.push(Route {
-                source: RouteSource::Connected,
-                network: a.network(),
-                mask: a.mask,
-                iface: Some(i),
-                next_hop: None,
-            });
+            routes.push(Route::simple(RouteSource::Connected, a.network(), a.mask, Some(i), None));
             if a.prefix_len() < 32 {
-                routes.push(Route {
-                    source: RouteSource::Local,
-                    network: a.ip,
-                    mask: addr::prefix_to_mask(32),
-                    iface: Some(i),
-                    next_hop: None,
-                });
+                routes.push(Route::simple(RouteSource::Local, a.ip, addr::prefix_to_mask(32), Some(i), None));
             }
         }
 
         for sr in &self.static_routes {
             // Like IOS, a static route is only installed when it is usable.
             let route = match sr.target {
-                RouteTarget::Interface(i) => self.interfaces[i].oper_up.then_some(Route {
-                    source: RouteSource::Static,
-                    network: sr.network,
-                    mask: sr.mask,
-                    iface: Some(i),
-                    next_hop: None,
-                }),
-                RouteTarget::NextHop(nh) => self.connected_iface_for(nh).map(|_| Route {
-                    source: RouteSource::Static,
-                    network: sr.network,
-                    mask: sr.mask,
-                    iface: None,
-                    next_hop: Some(nh),
-                }),
+                RouteTarget::Interface(i) => self.interfaces[i]
+                    .oper_up
+                    .then(|| Route::simple(RouteSource::Static, sr.network, sr.mask, Some(i), None)),
+                RouteTarget::NextHop(nh) => self
+                    .connected_iface_for(nh)
+                    .map(|_| Route::simple(RouteSource::Static, sr.network, sr.mask, None, Some(nh))),
             };
             routes.extend(route);
         }
+
+        let index = |name: &str| self.interfaces.iter().position(|i| i.name == name && i.oper_up);
+        for r in &self.rt.ospf.routes {
+            let Some(i) = index(&r.iface) else { continue };
+            routes.push(Route {
+                source: RouteSource::Ospf,
+                network: r.network,
+                mask: r.mask,
+                iface: Some(i),
+                next_hop: Some(r.next_hop),
+                metric: r.cost,
+                since: Some(r.since),
+                inter_area: r.inter_area,
+            });
+        }
+        for ((network, mask), r) in &self.rt.rip.routes {
+            if r.metric >= crate::rip::INFINITY {
+                continue;
+            }
+            let Some(i) = index(&r.iface) else { continue };
+            routes.push(Route {
+                source: RouteSource::Rip,
+                network: *network,
+                mask: *mask,
+                iface: Some(i),
+                next_hop: Some(r.next_hop),
+                metric: r.metric as u32,
+                since: Some(r.updated_at),
+                inter_area: false,
+            });
+        }
+
+        // For the same prefix only the lowest administrative distance stays.
+        let best: BTreeMap<(Ipv4Addr, Ipv4Addr), u8> = routes.iter().fold(BTreeMap::new(), |mut m, r| {
+            let e = m.entry((r.network, r.mask)).or_insert(u8::MAX);
+            *e = (*e).min(r.source.distance());
+            m
+        });
+        routes.retain(|r| best.get(&(r.network, r.mask)) == Some(&r.source.distance()));
         routes
     }
 
@@ -325,7 +410,11 @@ impl Router {
         self.routing_table()
             .into_iter()
             .filter(|r| addr::network(dst, r.mask) == r.network)
-            .max_by_key(|r| (addr::mask_to_prefix(r.mask).unwrap_or(0), r.source.preference()))
+            .max_by_key(|r| {
+                // Local (/32) beats connected; after that lower distance wins.
+                let local = r.source == RouteSource::Local;
+                (addr::mask_to_prefix(r.mask).unwrap_or(0), local, std::cmp::Reverse(r.source.distance()))
+            })
     }
 
     /// Resolves a destination to (outgoing interface, IP to ARP for).
@@ -338,6 +427,7 @@ impl Router {
                 (RouteSource::Connected | RouteSource::Local, Some(i), _) => return Some((i, target)),
                 (RouteSource::Static, Some(i), None) => return Some((i, target)),
                 (RouteSource::Static, _, Some(nh)) => target = nh,
+                (RouteSource::Rip | RouteSource::Ospf, Some(i), Some(nh)) => return Some((i, nh)),
                 _ => return None,
             }
         }
@@ -355,12 +445,14 @@ impl Router {
         };
         let Some(iface) = iface else { return actions };
         let ifc = &self.interfaces[iface];
-        if !ifc.oper_up || (frame.dst != ifc.mac && !frame.dst.is_broadcast() && !self.hsrp_accepts(iface, frame.dst)) {
+        // IPv4 multicast (HSRP, OSPF, RIP) is sorted out by address below.
+        let multicast = frame.dst.0[..3] == [0x01, 0x00, 0x5e];
+        if !ifc.oper_up || (frame.dst != ifc.mac && !frame.dst.is_broadcast() && !multicast && !self.hsrp_accepts(iface, frame.dst)) {
             return actions;
         }
         match frame.payload {
             FramePayload::Arp(arp) => self.handle_arp(iface, arp, now, &mut actions),
-            FramePayload::Ipv4(pkt) => self.handle_ipv4(iface, pkt, now, &mut actions),
+            FramePayload::Ipv4(pkt) => self.handle_ipv4(iface, frame.src, pkt, now, &mut actions),
             FramePayload::Bpdu(_) | FramePayload::Lacp(_) => {}
         }
         actions
@@ -373,7 +465,8 @@ impl Router {
         }
         // An active HSRP router also answers for the virtual IP, with the virtual MAC.
         let virtual_mac = self.hsrp_arp_mac(iface, arp.target_ip);
-        let for_us = arp.target_ip == own.ip || virtual_mac.is_some();
+        // NAT: the router also owns its global addresses on the outside.
+        let for_us = arp.target_ip == own.ip || virtual_mac.is_some() || self.nat_owns_global(iface, arp.target_ip);
         // RFC 826: refresh an existing entry, or learn when the request is for us.
         if for_us || self.rt.arp.contains_key(&arp.sender_ip) {
             self.rt.arp.insert(
@@ -400,15 +493,28 @@ impl Router {
         }
     }
 
-    fn handle_ipv4(&mut self, iface: usize, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
-        if pkt.dst == ALL_ROUTERS_IP {
-            if let IpPayload::Udp(UdpDatagram { dst_port: HSRP_PORT, data: UdpData::Hsrp(msg), .. }) = &pkt.payload {
-                self.hsrp_receive(iface, pkt.src, msg, now, actions);
+    fn handle_ipv4(&mut self, iface: usize, src_mac: MacAddr, mut pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
+        if pkt.dst.is_multicast() {
+            match &pkt.payload {
+                IpPayload::Udp(UdpDatagram { dst_port: HSRP_PORT, data: UdpData::Hsrp(msg), .. }) if pkt.dst == ALL_ROUTERS_IP => {
+                    self.hsrp_receive(iface, pkt.src, msg, now, actions)
+                }
+                IpPayload::Ospf(msg) if pkt.dst == ALL_SPF_ROUTERS_IP || pkt.dst == crate::ospf::ALL_DR_ROUTERS_IP => {
+                    self.ospf_receive(iface, pkt.src, src_mac, msg, now, actions)
+                }
+                IpPayload::Udp(UdpDatagram { dst_port: RIP_PORT, data: UdpData::Rip(msg), .. }) if pkt.dst == ALL_RIP_ROUTERS_IP => {
+                    self.rip_receive(iface, pkt.src, msg, now, actions)
+                }
+                _ => {}
             }
             return;
         }
+        // NAT: a packet from outside is translated before it is routed.
+        if self.nat_is_outside(iface) {
+            self.nat_inbound(&mut pkt, now);
+        }
         if self.owns_ip(pkt.dst) || pkt.dst == Ipv4Addr::BROADCAST {
-            self.deliver_local(iface, pkt, now, actions);
+            self.deliver_local(iface, src_mac, pkt, now, actions);
             return;
         }
         // Not for us: forward it (a layer 3 switch only with `ip routing`).
@@ -421,13 +527,24 @@ impl Router {
         }
         let mut forwarded = pkt.clone();
         forwarded.ttl -= 1;
+        // NAT: inside -> outside is translated after routing.
+        if self.nat_is_inside(iface) {
+            let out = self.resolve_next_hop(forwarded.dst).map(|(i, _)| i);
+            if out.is_some_and(|o| self.nat_is_outside(o)) && !self.nat_outbound(&mut forwarded, now) {
+                return;
+            }
+        }
         if let SendOutcome::NoRoute = self.send_ip(forwarded, actions) {
             self.send_icmp_error(&pkt, IcmpType::DestinationUnreachable, actions);
         }
     }
 
-    fn deliver_local(&mut self, iface: usize, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
+    fn deliver_local(&mut self, iface: usize, src_mac: MacAddr, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
         match pkt.payload {
+            IpPayload::Udp(UdpDatagram { dst_port: RIP_PORT, data: UdpData::Rip(msg), .. }) => {
+                self.rip_receive(iface, pkt.src, &msg, now, actions)
+            }
+            IpPayload::Ospf(msg) => self.ospf_receive(iface, pkt.src, src_mac, &msg, now, actions),
             IpPayload::Udp(UdpDatagram { dst_port: DHCP_SERVER_PORT, data: UdpData::Dhcp(msg), .. }) => {
                 self.serve_dhcp(iface, &msg, actions)
             }
@@ -553,6 +670,12 @@ impl Router {
             Timer::PingStep { generation } => self.ping_step(generation, now, &mut actions),
             Timer::HsrpTick => self.hsrp_tick(now, &mut actions),
             Timer::NtpPoll { generation } => self.ntp_poll(generation, now, &mut actions),
+            Timer::RoutingTick => {
+                actions.push(Action::Schedule { delay_ms: ROUTING_TICK_MS, timer: Timer::RoutingTick });
+                self.ospf_tick(now, &mut actions);
+                self.rip_tick(now, &mut actions);
+                self.nat_tick(now, &mut actions);
+            }
             _ => {}
         }
         actions

@@ -4,7 +4,9 @@ use crate::device::DeviceKind;
 use crate::topology::{CableChoice, Endpoint, Topology};
 use crate::DeviceId;
 
+mod routing;
 mod servers;
+pub use routing::{nat_pat_lab, nat_pool_lab, ospf_lab, ospf_multiarea_lab, rip_lab};
 pub use servers::{server_all_lab, server_dhcp_lab, server_dns_lab, server_ntp_lab, server_web_lab};
 
 /// Index of `GigabitEthernet0/1` on a switch (after the 24 Fast Ethernet ports).

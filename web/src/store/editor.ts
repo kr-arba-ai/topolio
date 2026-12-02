@@ -97,7 +97,7 @@ let pendingEvents: PacketEvent[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 const CONSOLE_TEXT_LIMIT = 200_000;
 /** Filter buttons always shown, whether or not such packets were seen yet. */
-export const KNOWN_PACKET_KINDS = ['ARP', 'ICMP', 'DHCP', 'STP', 'LACP', 'HSRP', 'DNS', 'TCP', 'HTTP', 'NTP'];
+export const KNOWN_PACKET_KINDS = ['ARP', 'ICMP', 'DHCP', 'STP', 'LACP', 'HSRP', 'DNS', 'TCP', 'HTTP', 'NTP', 'OSPF', 'RIP'];
 
 const savedPref = <T,>(key: string, fallback: T): T => {
   try {

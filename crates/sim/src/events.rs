@@ -25,6 +25,10 @@ pub enum PacketKind {
     Http,
     /// Time synchronization (UDP 123).
     Ntp,
+    /// OSPF hellos, database exchange and link state updates.
+    Ospf,
+    /// RIP routing updates (UDP 520).
+    Rip,
 }
 
 /// One protocol layer of a packet, shown in the client's detail pane.

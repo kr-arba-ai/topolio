@@ -17,6 +17,13 @@ impl MacAddr {
     /// IPv4 multicast 224.0.0.2 ("all routers"), where HSRP hellos go.
     pub const ALL_ROUTERS: MacAddr = MacAddr([0x01, 0x00, 0x5e, 0, 0, 0x02]);
 
+    /// Ethernet group address of an IPv4 multicast address
+    /// (`01:00:5e` + the low 23 bits, e.g. 224.0.0.5 -> `0100.5e00.0005`).
+    pub fn ipv4_multicast(ip: std::net::Ipv4Addr) -> Self {
+        let o = ip.octets();
+        MacAddr([0x01, 0x00, 0x5e, o[1] & 0x7f, o[2], o[3]])
+    }
+
     /// HSRP version 1 virtual MAC of a group: `0000.0c07.acXX`.
     pub fn hsrp_virtual(group: u8) -> Self {
         MacAddr([0x00, 0x00, 0x0c, 0x07, 0xac, group])

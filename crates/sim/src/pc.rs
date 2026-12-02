@@ -688,6 +688,7 @@ impl Pc {
             IpPayload::Icmp(msg) => msg,
             IpPayload::Udp(udp) => return self.handle_udp(pkt.src, udp, now, actions),
             IpPayload::Tcp(seg) => return self.handle_tcp(pkt.src, pkt.dst, seg, actions),
+            IpPayload::Ospf(_) => return,
         };
         match msg.kind {
             IcmpType::EchoRequest => {

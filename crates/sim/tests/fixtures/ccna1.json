@@ -1,0 +1,2428 @@
+{
+  "name": "default",
+  "devices": {
+    "6": {
+      "id": 6,
+      "model": "NR-1000",
+      "name": "Router0",
+      "x": 312.0,
+      "y": 360.0,
+      "size": 64.0,
+      "router": {
+        "hostname": "Router",
+        "startup_config": null,
+        "history": [],
+        "interfaces": [
+          {
+            "name": "GigabitEthernet0/0",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              70
+            ],
+            "addr": null,
+            "admin_up": false,
+            "description": null,
+            "link": 6
+          },
+          {
+            "name": "GigabitEthernet0/1",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              71
+            ],
+            "addr": null,
+            "admin_up": false,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "GigabitEthernet0/2",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              72
+            ],
+            "addr": null,
+            "admin_up": false,
+            "description": null,
+            "link": null
+          }
+        ],
+        "static_routes": [],
+        "ip_routing": true
+      }
+    },
+    "7": {
+      "id": 7,
+      "model": "NS-2400",
+      "name": "SW-1",
+      "x": 312.0,
+      "y": 552.0,
+      "size": 64.0,
+      "switch": {
+        "hostname": "Switch",
+        "startup_config": "Building configuration...\n\nCurrent configuration : 1077 bytes\n!\nversion 1.0\nservice timestamps log datetime msec\nservice timestamps debug datetime msec\nno service password-encryption\n!\nhostname Switch\n!\n!\n!\ninterface FastEthernet0/1\n switchport trunk native vlan 77\n!\ninterface FastEthernet0/2\n!\ninterface FastEthernet0/3\n!\ninterface FastEthernet0/4\n!\ninterface FastEthernet0/5\n!\ninterface FastEthernet0/6\n!\ninterface FastEthernet0/7\n!\ninterface FastEthernet0/8\n!\ninterface FastEthernet0/9\n!\ninterface FastEthernet0/10\n!\ninterface FastEthernet0/11\n!\ninterface FastEthernet0/12\n!\ninterface FastEthernet0/13\n!\ninterface FastEthernet0/14\n!\ninterface FastEthernet0/15\n!\ninterface FastEthernet0/16\n!\ninterface FastEthernet0/17\n!\ninterface FastEthernet0/18\n!\ninterface FastEthernet0/19\n!\ninterface FastEthernet0/20\n!\ninterface FastEthernet0/21\n!\ninterface FastEthernet0/22\n!\ninterface FastEthernet0/23\n!\ninterface FastEthernet0/24\n!\ninterface GigabitEthernet0/1\n switchport trunk allowed vlan 5,6\n!\ninterface GigabitEthernet0/2\n!\nspanning-tree mode pvst\nspanning-tree extend system-id\n!\n!\n!\n!\nline con 0\n!\nline aux 0\n!\nline vty 0 4\n login\n!\nend\n\n",
+        "history": [
+          "en",
+          "conf t",
+          "int gig 0/1",
+          "switchport trunk allowed vlan 5,6",
+          "int fa0/1",
+          "switchport trunk native vlan 77",
+          "end",
+          "wr"
+        ],
+        "bridge_mac": [
+          2,
+          78,
+          83,
+          0,
+          0,
+          73
+        ],
+        "interfaces": [
+          {
+            "name": "FastEthernet0/1",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              74
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": 10
+          },
+          {
+            "name": "FastEthernet0/2",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              75
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": 11
+          },
+          {
+            "name": "FastEthernet0/3",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              76
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/4",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              77
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/5",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              78
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/6",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              79
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/7",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              80
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/8",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              81
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/9",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              82
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/10",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              83
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/11",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              84
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/12",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              85
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/13",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              86
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/14",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              87
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/15",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              88
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/16",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              89
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/17",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              90
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/18",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              91
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/19",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              92
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/20",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              93
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/21",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              94
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/22",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              95
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/23",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              96
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/24",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              97
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "GigabitEthernet0/1",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              98
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": 6
+          },
+          {
+            "name": "GigabitEthernet0/2",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              99
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          }
+        ],
+        "switchports": [
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 77
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1,
+            "allowed_vlans": [
+              5,
+              6
+            ]
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          }
+        ],
+        "vlans": [
+          [
+            1,
+            "default"
+          ]
+        ],
+        "stp_mode": "pvst"
+      }
+    },
+    "8": {
+      "id": 8,
+      "model": "NS-2400",
+      "name": "SW-2",
+      "x": 528.0,
+      "y": 552.0,
+      "size": 64.0,
+      "switch": {
+        "hostname": "Switch",
+        "startup_config": null,
+        "history": [
+          "en",
+          "conf t",
+          "int fa0/1",
+          "switchport trunk native vlan 77",
+          "int fa0/2",
+          "switchport trunk allowed vlan 6"
+        ],
+        "bridge_mac": [
+          2,
+          78,
+          83,
+          0,
+          0,
+          100
+        ],
+        "interfaces": [
+          {
+            "name": "FastEthernet0/1",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              101
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": 10
+          },
+          {
+            "name": "FastEthernet0/2",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              102
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": 12
+          },
+          {
+            "name": "FastEthernet0/3",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              103
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/4",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              104
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/5",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              105
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/6",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              106
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/7",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              107
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/8",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              108
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/9",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              109
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/10",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              110
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/11",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              111
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/12",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              112
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/13",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              113
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/14",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              114
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/15",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              115
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/16",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              116
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/17",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              117
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/18",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              118
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/19",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              119
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/20",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              120
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/21",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              121
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/22",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              122
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/23",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              123
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/24",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              124
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "GigabitEthernet0/1",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              125
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "GigabitEthernet0/2",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              126
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          }
+        ],
+        "switchports": [
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 77
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1,
+            "allowed_vlans": [
+              6
+            ]
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          }
+        ],
+        "vlans": [
+          [
+            1,
+            "default"
+          ]
+        ],
+        "stp_mode": "pvst"
+      }
+    },
+    "9": {
+      "id": 9,
+      "model": "NS-2400",
+      "name": "SW-3",
+      "x": 312.0,
+      "y": 744.0,
+      "size": 64.0,
+      "switch": {
+        "hostname": "Switch",
+        "startup_config": "Building configuration...\n\nCurrent configuration : 1096 bytes\n!\nversion 1.0\nservice timestamps log datetime msec\nservice timestamps debug datetime msec\nno service password-encryption\n!\nhostname Switch\n!\n!\n!\ninterface FastEthernet0/1\n!\ninterface FastEthernet0/2\n!\ninterface FastEthernet0/3\n channel-group 34 mode active\n!\ninterface FastEthernet0/4\n channel-group 34 mode active\n!\ninterface FastEthernet0/5\n!\ninterface FastEthernet0/6\n!\ninterface FastEthernet0/7\n!\ninterface FastEthernet0/8\n!\ninterface FastEthernet0/9\n!\ninterface FastEthernet0/10\n!\ninterface FastEthernet0/11\n!\ninterface FastEthernet0/12\n!\ninterface FastEthernet0/13\n!\ninterface FastEthernet0/14\n!\ninterface FastEthernet0/15\n!\ninterface FastEthernet0/16\n!\ninterface FastEthernet0/17\n!\ninterface FastEthernet0/18\n!\ninterface FastEthernet0/19\n!\ninterface FastEthernet0/20\n!\ninterface FastEthernet0/21\n!\ninterface FastEthernet0/22\n!\ninterface FastEthernet0/23\n!\ninterface FastEthernet0/24\n!\ninterface GigabitEthernet0/1\n!\ninterface GigabitEthernet0/2\n!\ninterface Port-channel34\n!\nspanning-tree mode pvst\nspanning-tree extend system-id\n!\n!\n!\n!\nline con 0\n!\nline aux 0\n!\nline vty 0 4\n login\n!\nend\n\n",
+        "history": [
+          "en",
+          "conf t",
+          "int fa0/2",
+          "int range fa0/3-4",
+          "channel-group 34 mode active",
+          "en",
+          "wr"
+        ],
+        "bridge_mac": [
+          2,
+          78,
+          83,
+          0,
+          0,
+          127
+        ],
+        "interfaces": [
+          {
+            "name": "FastEthernet0/1",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              128
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/2",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              129
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": 11
+          },
+          {
+            "name": "FastEthernet0/3",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              130
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": 13
+          },
+          {
+            "name": "FastEthernet0/4",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              131
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": 14
+          },
+          {
+            "name": "FastEthernet0/5",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              132
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/6",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              133
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/7",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              134
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/8",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              135
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/9",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              136
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/10",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              137
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/11",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              138
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/12",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              139
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/13",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              140
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/14",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              141
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/15",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              142
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/16",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              143
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/17",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              144
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/18",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              145
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/19",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              146
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/20",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              147
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/21",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              148
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/22",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              149
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/23",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              150
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/24",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              151
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "GigabitEthernet0/1",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              152
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "GigabitEthernet0/2",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              153
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          }
+        ],
+        "switchports": [
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1,
+            "channel": {
+              "group": 34,
+              "mode": "active"
+            }
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1,
+            "channel": {
+              "group": 34,
+              "mode": "active"
+            }
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          }
+        ],
+        "vlans": [
+          [
+            1,
+            "default"
+          ]
+        ],
+        "stp_mode": "pvst",
+        "port_channels": [
+          {
+            "id": 34,
+            "switchport": {
+              "mode": "access",
+              "access_vlan": 1,
+              "native_vlan": 1
+            }
+          }
+        ]
+      }
+    },
+    "10": {
+      "id": 10,
+      "model": "NS-2400",
+      "name": "SW-4",
+      "x": 528.0,
+      "y": 744.0,
+      "size": 64.0,
+      "switch": {
+        "hostname": "Switch",
+        "startup_config": "Building configuration...\n\nCurrent configuration : 1098 bytes\n!\nversion 1.0\nservice timestamps log datetime msec\nservice timestamps debug datetime msec\nno service password-encryption\n!\nhostname Switch\n!\n!\n!\ninterface FastEthernet0/1\n!\ninterface FastEthernet0/2\n!\ninterface FastEthernet0/3\n channel-group 34 mode passive\n!\ninterface FastEthernet0/4\n channel-group 34 mode passive\n!\ninterface FastEthernet0/5\n!\ninterface FastEthernet0/6\n!\ninterface FastEthernet0/7\n!\ninterface FastEthernet0/8\n!\ninterface FastEthernet0/9\n!\ninterface FastEthernet0/10\n!\ninterface FastEthernet0/11\n!\ninterface FastEthernet0/12\n!\ninterface FastEthernet0/13\n!\ninterface FastEthernet0/14\n!\ninterface FastEthernet0/15\n!\ninterface FastEthernet0/16\n!\ninterface FastEthernet0/17\n!\ninterface FastEthernet0/18\n!\ninterface FastEthernet0/19\n!\ninterface FastEthernet0/20\n!\ninterface FastEthernet0/21\n!\ninterface FastEthernet0/22\n!\ninterface FastEthernet0/23\n!\ninterface FastEthernet0/24\n!\ninterface GigabitEthernet0/1\n!\ninterface GigabitEthernet0/2\n!\ninterface Port-channel34\n!\nspanning-tree mode pvst\nspanning-tree extend system-id\n!\n!\n!\n!\nline con 0\n!\nline aux 0\n!\nline vty 0 4\n login\n!\nend\n\n",
+        "history": [
+          "en",
+          "conf t",
+          "int range fa0/3-4",
+          "channel-group 34 mode passive",
+          "en",
+          "wr"
+        ],
+        "bridge_mac": [
+          2,
+          78,
+          83,
+          0,
+          0,
+          154
+        ],
+        "interfaces": [
+          {
+            "name": "FastEthernet0/1",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              155
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/2",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              156
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": 12
+          },
+          {
+            "name": "FastEthernet0/3",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              157
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": 13
+          },
+          {
+            "name": "FastEthernet0/4",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              158
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": 14
+          },
+          {
+            "name": "FastEthernet0/5",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              159
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/6",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              160
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/7",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              161
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/8",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              162
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/9",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              163
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/10",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              164
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/11",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              165
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/12",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              166
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/13",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              167
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/14",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              168
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/15",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              169
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/16",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              170
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/17",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              171
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/18",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              172
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/19",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              173
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/20",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              174
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/21",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              175
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/22",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              176
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/23",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              177
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "FastEthernet0/24",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              178
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "GigabitEthernet0/1",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              179
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          },
+          {
+            "name": "GigabitEthernet0/2",
+            "mac": [
+              2,
+              78,
+              83,
+              0,
+              0,
+              180
+            ],
+            "addr": null,
+            "admin_up": true,
+            "description": null,
+            "link": null
+          }
+        ],
+        "switchports": [
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1,
+            "channel": {
+              "group": 34,
+              "mode": "passive"
+            }
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1,
+            "channel": {
+              "group": 34,
+              "mode": "passive"
+            }
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          },
+          {
+            "mode": "access",
+            "access_vlan": 1,
+            "native_vlan": 1
+          }
+        ],
+        "vlans": [
+          [
+            1,
+            "default"
+          ]
+        ],
+        "stp_mode": "pvst",
+        "port_channels": [
+          {
+            "id": 34,
+            "switchport": {
+              "mode": "access",
+              "access_vlan": 1,
+              "native_vlan": 1
+            }
+          }
+        ]
+      }
+    }
+  },
+  "links": {
+    "6": {
+      "id": 6,
+      "a": {
+        "device": 6,
+        "iface": 0
+      },
+      "b": {
+        "device": 7,
+        "iface": 24
+      },
+      "cable": "straight"
+    },
+    "10": {
+      "id": 10,
+      "a": {
+        "device": 7,
+        "iface": 0
+      },
+      "b": {
+        "device": 8,
+        "iface": 0
+      },
+      "cable": "crossover"
+    },
+    "11": {
+      "id": 11,
+      "a": {
+        "device": 7,
+        "iface": 1
+      },
+      "b": {
+        "device": 9,
+        "iface": 1
+      },
+      "cable": "crossover"
+    },
+    "12": {
+      "id": 12,
+      "a": {
+        "device": 8,
+        "iface": 1
+      },
+      "b": {
+        "device": 10,
+        "iface": 1
+      },
+      "cable": "crossover"
+    },
+    "13": {
+      "id": 13,
+      "a": {
+        "device": 9,
+        "iface": 2
+      },
+      "b": {
+        "device": 10,
+        "iface": 2
+      },
+      "cable": "crossover"
+    },
+    "14": {
+      "id": 14,
+      "a": {
+        "device": 9,
+        "iface": 3
+      },
+      "b": {
+        "device": 10,
+        "iface": 3
+      },
+      "cable": "crossover"
+    }
+  },
+  "notes": {},
+  "next_device_id": 11,
+  "next_link_id": 15,
+  "next_mac": 180,
+  "next_note_id": 1
+}

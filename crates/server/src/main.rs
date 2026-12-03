@@ -9,6 +9,9 @@
 //! * `GET  /api/workspaces/{ws}`                      one workspace
 //! * `PATCH /api/workspaces/{ws}`                     rename it (owner only)
 //! * `GET  /api/workspaces/{ws}/topologies`           saved topologies
+//! * `GET  /api/workspaces/{ws}/topologies/{id}/document`  the topology document (live state)
+//! * `GET|PUT|DELETE /api/workspaces/{ws}/topologies/{id}/answer-key`  the answer key (검증값)
+//! * `POST /api/workspaces/{ws}/topologies/{id}/check`  grade against the answer key
 //! * `GET  /ws/workspaces/{ws}/topologies/{id}`       live session (WebSocket)
 //! * everything else: the built web client (`web/dist`)
 //!
@@ -98,7 +101,15 @@ async fn main() {
         .route("/api/workspaces", get(list_workspaces).post(create_workspace))
         .route("/api/workspaces/{ws}", get(get_workspace).patch(rename_workspace))
         .route("/api/workspaces/{ws}/topologies", get(list_topologies))
+        .route("/api/workspaces/{ws}/topologies/{id}/document", get(topology_document))
+        .route(
+            "/api/workspaces/{ws}/topologies/{id}/answer-key",
+            get(get_answer_key).put(put_answer_key).delete(delete_answer_key),
+        )
+        .route("/api/workspaces/{ws}/topologies/{id}/check", post(check_topology))
         .route("/ws/workspaces/{ws}/topologies/{id}", get(open_topology))
+        // Answer keys are whole topology documents.
+        .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024))
         .fallback_service(client)
         .with_state(app);
 
@@ -415,6 +426,92 @@ async fn list_topologies(State(app): State<App>, Path(ws): Path<String>, headers
     match app.sessions.store().list(&ws.id) {
         Ok(list) => Json(list).into_response(),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+// ----- answer key and grading -------------------------------------------------
+
+/// Runs `f` on the topology's session, loading it first when no tab has it
+/// open (it is unloaded again a little later, like after a tab leaves).
+fn with_topology<T>(app: &App, headers: &HeaderMap, ws: &str, id: &str, f: impl FnOnce(&Session) -> T) -> Result<T, Response> {
+    let (_, workspace) = open_workspace(app, headers, ws)?;
+    let topology = Slug::parse(id).ok_or_else(|| error(StatusCode::NOT_FOUND, "토폴로지를 찾을 수 없습니다."))?;
+    let key = TopologyKey { workspace: workspace.id, topology };
+    let session = app.sessions.join(key).map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let out = f(&session);
+    app.sessions.leave(session);
+    Ok(out)
+}
+
+fn no_answer_key() -> Response {
+    error(StatusCode::NOT_FOUND, "등록된 검증값이 없어요. 설정 메뉴의 '검증값 등록'에서 먼저 등록하세요.")
+}
+
+async fn topology_document(State(app): State<App>, Path((ws, id)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    match with_topology(&app, &headers, &ws, &id, |s| s.document()) {
+        Ok(doc) => ([(header::CONTENT_TYPE, "application/json")], doc).into_response(),
+        Err(r) => r,
+    }
+}
+
+async fn get_answer_key(State(app): State<App>, Path((ws, id)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    match with_topology(&app, &headers, &ws, &id, |s| s.answer_key()) {
+        Ok(Some(key)) => Json(key).into_response(),
+        Ok(None) => no_answer_key(),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+struct AnswerKeyForm {
+    /// The solved topology document; a JSON string of it is accepted too.
+    reference: serde_json::Value,
+    #[serde(default)]
+    explanation: String,
+}
+
+async fn put_answer_key(
+    State(app): State<App>,
+    Path((ws, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(form): Json<AnswerKeyForm>,
+) -> Response {
+    let reference = match form.reference {
+        serde_json::Value::String(text) => match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => return error(StatusCode::BAD_REQUEST, format!("정답 JSON을 읽을 수 없어요: {e}")),
+        },
+        v => v,
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let key = match topolio_sim::grade::AnswerKey::new(reference, form.explanation, now) {
+        Ok(key) => key,
+        Err(message) => return error(StatusCode::BAD_REQUEST, message),
+    };
+    let result = with_topology(&app, &headers, &ws, &id, |s| s.set_answer_key(Some(key.clone())));
+    match result {
+        Ok(Ok(())) => Json(key).into_response(),
+        Ok(Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, format!("저장 실패: {e}")),
+        Err(r) => r,
+    }
+}
+
+async fn delete_answer_key(State(app): State<App>, Path((ws, id)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    match with_topology(&app, &headers, &ws, &id, |s| s.set_answer_key(None)) {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, format!("저장 실패: {e}")),
+        Err(r) => r,
+    }
+}
+
+async fn check_topology(State(app): State<App>, Path((ws, id)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    match with_topology(&app, &headers, &ws, &id, |s| s.grade()) {
+        Ok(Some(Ok((report, explanation)))) => {
+            Json(serde_json::json!({ "report": report, "explanation": explanation })).into_response()
+        }
+        Ok(Some(Err(message))) => error(StatusCode::UNPROCESSABLE_ENTITY, message),
+        Ok(None) => no_answer_key(),
+        Err(r) => r,
     }
 }
 

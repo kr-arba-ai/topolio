@@ -7,6 +7,7 @@
 use crate::domain::TopologyKey;
 use crate::protocol::{ClientMsg, ServerMsg};
 use crate::store::TopologyStore;
+use topolio_sim::grade::{grade, AnswerKey, GradeOptions, GradeReport};
 use topolio_sim::undo::{Op, UndoHistory};
 use topolio_sim::{NoteFrame, SimEvent, Topology};
 use std::net::Ipv4Addr;
@@ -268,6 +269,39 @@ impl Session {
         }
         self.flush(&mut state);
         replies
+    }
+
+    /// The whole topology document as it is right now, as it gets saved
+    /// (field order kept, pretty-printed).
+    pub fn document(&self) -> String {
+        let mut state = self.lock();
+        state.topology.advance_to(self.now_ms());
+        serde_json::to_string_pretty(&state.topology).unwrap_or_default()
+    }
+
+    pub fn answer_key(&self) -> Option<AnswerKey> {
+        self.lock().topology.answer_key.clone()
+    }
+
+    /// Registers (or with `None` removes) the answer key and saves at once.
+    /// It is not a canvas edit, so it stays out of undo/redo.
+    pub fn set_answer_key(&self, key: Option<AnswerKey>) -> std::io::Result<()> {
+        let mut state = self.lock();
+        state.topology.answer_key = key;
+        self.store.save(&self.key, &state.topology)?;
+        state.unsaved_since = None;
+        Ok(())
+    }
+
+    /// Grades the live topology against its answer key. `None` without a key.
+    pub fn grade(&self) -> Option<Result<(GradeReport, String), String>> {
+        let mut state = self.lock();
+        state.topology.advance_to(self.now_ms());
+        let key = state.topology.answer_key.clone()?;
+        Some(key.reference_topology().map(|reference| {
+            let report = grade(&reference, &state.topology, &GradeOptions::default());
+            (report, key.explanation)
+        }))
     }
 
     /// Saves now if anything changed since the last save.

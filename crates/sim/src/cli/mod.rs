@@ -22,6 +22,11 @@ mod switch;
 
 pub use commands::{console_complete, console_input, prompt};
 
+/// What `show running-config` prints on this device (used for grading).
+pub fn running_config_text<D: IosDevice>(dev: &D) -> String {
+    dev.own_running_config().unwrap_or_else(|| show::running_config(dev))
+}
+
 use crate::device::Action;
 use crate::interface::Interface;
 use parser::{Arg, Cmd};

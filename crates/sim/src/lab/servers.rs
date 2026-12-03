@@ -85,6 +85,7 @@ fn only(dns: Option<DnsService>, dhcp: Option<DhcpService>, http: Option<HttpSer
         dhcp: dhcp.unwrap_or(DhcpService { enabled: false, ..defaults.dhcp }),
         http: http.unwrap_or(HttpService { enabled: false, ..defaults.http }),
         ntp: ntp.unwrap_or_default(),
+        syslog: defaults.syslog,
     }
 }
 

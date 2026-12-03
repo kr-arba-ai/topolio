@@ -3,6 +3,7 @@ import type { DeviceView, InterfaceView } from '../api/protocol';
 import { classfulMask, DEVICE_INFO, isHost } from '../lib/devices';
 import { type ConsoleWindow as WindowState, rememberCommand, useEditor } from '../store/editor';
 import { Icon } from './Icon';
+import { MibBrowser } from './MibBrowser';
 import { ServicesPanel } from './ServicesPanel';
 import { WebBrowser } from './WebBrowser';
 
@@ -25,6 +26,10 @@ const TABS: Record<DeviceView['kind'], { tab: WindowState['tab']; label: string 
     { tab: 'cli', label: 'CLI' },
     { tab: 'interfaces', label: '인터페이스' },
   ],
+  firewall: [
+    { tab: 'cli', label: 'CLI' },
+    { tab: 'interfaces', label: '인터페이스' },
+  ],
   l3_switch: [
     { tab: 'cli', label: 'CLI' },
     { tab: 'interfaces', label: '인터페이스' },
@@ -37,6 +42,8 @@ const TABS: Record<DeviceView['kind'], { tab: WindowState['tab']; label: string 
     { tab: 'ipconfig', label: 'IP 설정' },
     { tab: 'cli', label: '명령 프롬프트' },
     { tab: 'browser', label: '웹 브라우저' },
+    { tab: 'terminal', label: 'Terminal' },
+    { tab: 'mib', label: 'MIB 브라우저' },
     { tab: 'interfaces', label: '인터페이스' },
   ],
   server: [
@@ -44,6 +51,8 @@ const TABS: Record<DeviceView['kind'], { tab: WindowState['tab']; label: string 
     { tab: 'ipconfig', label: 'IP 설정' },
     { tab: 'cli', label: '명령 프롬프트' },
     { tab: 'browser', label: '웹 브라우저' },
+    { tab: 'terminal', label: 'Terminal' },
+    { tab: 'mib', label: 'MIB 브라우저' },
     { tab: 'interfaces', label: '인터페이스' },
   ],
 };
@@ -69,7 +78,7 @@ function DeviceWindow({ win, device }: { win: WindowState; device: DeviceView })
   const tab = tabs.some((t) => t.tab === win.tab) ? win.tab : tabs[0].tab;
 
   return (
-    <div className={`window ${tab === 'services' || tab === 'browser' ? 'wide' : ''}`} style={{ left: win.x, top: win.y, zIndex: win.z }} onMouseDown={() => focusConsole(win.device)}>
+    <div className={`window ${tab === 'services' || tab === 'browser' || tab === 'mib' ? 'wide' : ''}`} style={{ left: win.x, top: win.y, zIndex: win.z }} onMouseDown={() => focusConsole(win.device)}>
       <div className="window-title" onMouseDown={startDrag}>
         <Icon name={DEVICE_INFO[device.kind].icon} size={18} />
         <span>{device.name}</span>
@@ -95,9 +104,42 @@ function DeviceWindow({ win, device }: { win: WindowState; device: DeviceView })
       {tab === 'cli' && <Terminal device={device.id} ios={!isHost(device.kind)} />}
       {tab === 'services' && device.services && <ServicesPanel device={device} />}
       {tab === 'browser' && <WebBrowser device={device} />}
+      {tab === 'terminal' && <ConsoleTerminal pc={device} />}
+      {tab === 'mib' && <MibBrowser device={device} />}
       {tab === 'ipconfig' && <IpConfigForm device={device} />}
       {tab === 'interfaces' && <InterfaceTable device={device} />}
     </div>
+  );
+}
+
+/**
+ * The PC's Terminal app: the command line of the device at the other end
+ * of its console cable.
+ */
+function ConsoleTerminal({ pc }: { pc: DeviceView }) {
+  const target = useEditor((s) => s.topology?.devices.find((d) => d.id === pc.terminal_target));
+  const send = useEditor((s) => s.send);
+  useEffect(() => {
+    if (target) send({ type: 'console_open', device: target.id });
+  }, [target?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!target) {
+    return (
+      <div className="terminal-empty">
+        <Icon name="cable" size={32} />
+        <p>콘솔 케이블이 연결되어 있지 않아요.</p>
+        <p className="muted">
+          팔레트의 <strong>콘솔</strong> 케이블로 이 장치의 RS 232 포트와 라우터·스위치·방화벽의 Console 포트를 연결하세요.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <>
+      <p className="terminal-banner muted">
+        콘솔 연결: {pc.console_port?.name} → <strong>{target.name}</strong> Console (9600 bps, 8N1)
+      </p>
+      <Terminal device={target.id} ios />
+    </>
   );
 }
 
@@ -116,6 +158,7 @@ function Terminal({ device, ios }: { device: number; ios: boolean }) {
   const outRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const busy = data?.busy ?? false;
+  const hidden = data?.hidden ?? false;
 
   useLayoutEffect(() => {
     const el = outRef.current;
@@ -159,24 +202,24 @@ function Terminal({ device, ios }: { device: number; ios: boolean }) {
     switch (e.key) {
       case 'Enter':
         e.preventDefault();
-        rememberCommand(device, input.trim());
+        if (!hidden) rememberCommand(device, input.trim());
         historyPos.current = null;
         submit(input);
         break;
       case '?':
-        if (!ios) break;
+        if (!ios || hidden) break;
         // Like IOS, `?` shows help immediately without Enter.
         e.preventDefault();
         submit(input + '?');
         break;
       case 'Tab':
         e.preventDefault();
-        if (ios) send({ type: 'console_complete', device, line: input });
+        if (ios && !hidden) send({ type: 'console_complete', device, line: input });
         break;
       case 'ArrowUp':
       case 'ArrowDown': {
         e.preventDefault();
-        if (history.length === 0) return;
+        if (history.length === 0 || hidden) return;
         const current = historyPos.current ?? history.length;
         const pos = Math.min(history.length, Math.max(0, current + (e.key === 'ArrowUp' ? -1 : 1)));
         historyPos.current = pos;
@@ -199,6 +242,7 @@ function Terminal({ device, ios }: { device: number; ios: boolean }) {
         <span>{data?.prompt}</span>
         <input
           ref={inputRef}
+          className={hidden ? 'secret' : undefined}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           spellCheck={false}

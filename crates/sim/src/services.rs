@@ -27,6 +27,9 @@ pub struct Services {
     pub http: HttpService,
     #[serde(default)]
     pub ntp: NtpService,
+    /// Collector for `logging host` messages (UDP 514).
+    #[serde(default)]
+    pub syslog: crate::syslog::SyslogService,
 }
 
 impl Services {
@@ -42,6 +45,7 @@ impl Services {
             },
             http: HttpService { enabled: true, pages: default_pages() },
             ntp: NtpService::default(),
+            syslog: crate::syslog::SyslogService::default(),
         }
     }
 

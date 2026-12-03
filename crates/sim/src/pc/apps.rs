@@ -63,7 +63,7 @@ pub struct BrowserPage {
 }
 
 impl Pc {
-    fn next_port(&mut self) -> u16 {
+    pub(super) fn next_port(&mut self) -> u16 {
         self.rt.next_port = self.rt.next_port.wrapping_add(1) % 30000;
         EPHEMERAL_PORT_BASE + self.rt.next_port
     }
@@ -73,13 +73,13 @@ impl Pc {
         self.rt.next_dns_id
     }
 
-    fn send_udp(&mut self, dst: Ipv4Addr, src_port: u16, dst_port: u16, data: UdpData, actions: &mut Vec<Action>) -> bool {
+    pub(super) fn send_udp(&mut self, dst: Ipv4Addr, src_port: u16, dst_port: u16, data: UdpData, actions: &mut Vec<Action>) -> bool {
         let Some(src) = self.addr().map(|a| a.ip) else { return false };
         let pkt = Ipv4Packet { src, dst, ttl: HOST_TTL, payload: IpPayload::Udp(UdpDatagram { src_port, dst_port, data }) };
         self.send_ip(pkt, actions)
     }
 
-    fn send_tcp(&mut self, dst: Ipv4Addr, seg: TcpSegment, actions: &mut Vec<Action>) -> bool {
+    pub(super) fn send_tcp(&mut self, dst: Ipv4Addr, seg: TcpSegment, actions: &mut Vec<Action>) -> bool {
         let Some(src) = self.addr().map(|a| a.ip) else { return false };
         self.send_ip(Ipv4Packet { src, dst, ttl: HOST_TTL, payload: IpPayload::Tcp(seg) }, actions)
     }
@@ -233,12 +233,12 @@ impl Pc {
                 self.send_dns_query(server, &host, id, src_port, actions)
             }
             BrowseStage::Connecting { server } => {
-                let syn = TcpSegment { src_port, dst_port: port, seq: 0, ack: 0, flags: TcpFlags::SYN, http: None };
+                let syn = TcpSegment { src_port, dst_port: port, seq: 0, ack: 0, flags: TcpFlags::SYN, http: None, app: None };
                 self.send_tcp(server, syn, actions)
             }
             BrowseStage::Requested { server } => {
                 let get = HttpMessage::Request { method: "GET".into(), host, path };
-                let seg = TcpSegment { src_port, dst_port: port, seq: 1, ack: 1, flags: TcpFlags::PSH_ACK, http: Some(get) };
+                let seg = TcpSegment { src_port, dst_port: port, seq: 1, ack: 1, flags: TcpFlags::PSH_ACK, http: Some(get), app: None };
                 self.send_tcp(server, seg, actions)
             }
         };
@@ -311,7 +311,7 @@ impl Pc {
         match (job.stage, &seg.http) {
             (BrowseStage::Connecting { .. }, None) if seg.flags.syn && seg.flags.ack => {
                 // Complete the handshake, then ask for the page.
-                let ack = TcpSegment { src_port, dst_port: port, seq: 1, ack: 1, flags: TcpFlags::ACK, http: None };
+                let ack = TcpSegment { src_port, dst_port: port, seq: 1, ack: 1, flags: TcpFlags::ACK, http: None, app: None };
                 self.send_tcp(server, ack, actions);
                 if let Some(job) = self.rt.browser.as_mut() {
                     job.stage = BrowseStage::Requested { server };
@@ -323,7 +323,7 @@ impl Pc {
                 let (status, body) = (*status, body.clone());
                 let len = seg.http.as_ref().map(HttpMessage::len).unwrap_or(0);
                 // The server closed the connection with its answer: acknowledge it.
-                let ack = TcpSegment { src_port, dst_port: port, seq: seg.ack, ack: seg.seq + len + 1, flags: TcpFlags::ACK, http: None };
+                let ack = TcpSegment { src_port, dst_port: port, seq: seg.ack, ack: seg.seq + len + 1, flags: TcpFlags::ACK, http: None, app: None };
                 self.send_tcp(server, ack, actions);
                 self.browser_finish(Some(status), Some(body), None, actions);
             }
@@ -341,6 +341,14 @@ impl Pc {
                 let Some(answer) = self.services.as_ref().and_then(|s| s.dns.answer(&query)) else { return };
                 self.send_udp(from, DNS_PORT, udp.src_port, UdpData::Dns(answer), actions);
             }
+            UdpData::Snmp(msg) => self.snmp_response(from, udp.dst_port, &msg, actions),
+            UdpData::Syslog(msg) if udp.dst_port == SYSLOG_PORT => {
+                let Some(services) = self.services.as_mut() else { return };
+                let time = services.ntp.now_ms();
+                if services.syslog.receive(from, &msg, time) {
+                    actions.push(Action::ViewChanged);
+                }
+            }
             UdpData::Ntp(req) if udp.dst_port == NTP_PORT => {
                 let Some(answer) = self.services.as_ref().and_then(|s| s.ntp.answer(&req)) else { return };
                 self.send_udp(from, NTP_PORT, udp.src_port, UdpData::Ntp(answer), actions);
@@ -350,11 +358,11 @@ impl Pc {
     }
 
     pub(super) fn handle_tcp(&mut self, from: Ipv4Addr, to: Ipv4Addr, seg: TcpSegment, actions: &mut Vec<Action>) {
-        if self.browser_segment(from, &seg, actions) {
+        if self.browser_segment(from, &seg, actions) || self.remote_segment(from, &seg, actions) {
             return;
         }
         let web_on = self.services.as_ref().is_some_and(|s| s.http.enabled);
-        let reply = |flags, seq, ack, http| TcpSegment { src_port: seg.dst_port, dst_port: seg.src_port, seq, ack, flags, http };
+        let reply = |flags, seq, ack, http| TcpSegment { src_port: seg.dst_port, dst_port: seg.src_port, seq, ack, flags, http, app: None };
         let answer = if seg.dst_port == HTTP_PORT && web_on {
             match &seg.http {
                 _ if seg.flags.syn => Some(reply(TcpFlags::SYN_ACK, 0, 1, None)),

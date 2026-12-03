@@ -7,11 +7,19 @@ impl Topology {
     // ----- link state ----------------------------------------------------
 
     pub(crate) fn iface(&self, end: Endpoint) -> Option<&Interface> {
-        self.devices.get(&end.device)?.node.ports().get(end.iface)
+        let dev = self.devices.get(&end.device)?;
+        if end.iface == CONSOLE_PORT {
+            return dev.console.as_ref();
+        }
+        dev.node.ports().get(end.iface)
     }
 
     pub(super) fn iface_mut(&mut self, end: Endpoint) -> Option<&mut Interface> {
-        self.devices.get_mut(&end.device)?.node.ports_mut().get_mut(end.iface)
+        let dev = self.devices.get_mut(&end.device)?;
+        if end.iface == CONSOLE_PORT {
+            return dev.console.as_mut();
+        }
+        dev.node.ports_mut().get_mut(end.iface)
     }
 
     /// Re-derives which ports are up and, when `announce` is set, prints
@@ -61,7 +69,7 @@ impl Topology {
             }
         }
         for (device, text) in messages {
-            self.console_write(device, text);
+            self.device_output(device, text);
         }
         if self.update_spanning_tree(!announce) {
             self.rt.dirty = true;

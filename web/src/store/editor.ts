@@ -13,6 +13,8 @@ import type {
   NoteId,
   PacketEvent,
   ServerMsg,
+  SnmpRequest,
+  SnmpResult,
   TopologyView,
   User,
 } from '../api/protocol';
@@ -62,6 +64,8 @@ export interface ConsoleData {
   text: string;
   prompt: string;
   busy: boolean;
+  /** The prompt asks for a password: typed characters are not shown. */
+  hidden: boolean;
   /** Commands typed on this device, oldest first. Saved on the server. */
   history: string[];
   /** Text to put back in the input after `?` or Tab; `nonce` makes repeats re-trigger. */
@@ -83,7 +87,13 @@ export interface ConsoleWindow {
   y: number;
   z: number;
   /** `cli` is the IOS command line or the PC command prompt. */
-  tab: 'cli' | 'interfaces' | 'ipconfig' | 'services' | 'browser';
+  tab: 'cli' | 'interfaces' | 'ipconfig' | 'services' | 'browser' | 'terminal' | 'mib';
+}
+
+/** A PC's MIB browser: the last answer and whether a request runs. */
+export interface MibState {
+  loading: boolean;
+  result: SnmpResult | null;
 }
 
 /** Events kept in the list; older ones are dropped. */
@@ -97,7 +107,7 @@ let pendingEvents: PacketEvent[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 const CONSOLE_TEXT_LIMIT = 200_000;
 /** Filter buttons always shown, whether or not such packets were seen yet. */
-export const KNOWN_PACKET_KINDS = ['ARP', 'ICMP', 'DHCP', 'STP', 'LACP', 'HSRP', 'DNS', 'TCP', 'HTTP', 'NTP', 'OSPF', 'RIP', 'GRE', 'ESP', 'ISAKMP', 'FIREWALL', 'DROP'];
+export const KNOWN_PACKET_KINDS = ['ARP', 'ICMP', 'DHCP', 'STP', 'LACP', 'HSRP', 'DNS', 'TCP', 'HTTP', 'NTP', 'OSPF', 'RIP', 'GRE', 'ESP', 'ISAKMP', 'TELNET', 'SSH', 'SNMP', 'SYSLOG', 'FIREWALL', 'DROP'];
 
 const savedPref = <T,>(key: string, fallback: T): T => {
   try {
@@ -141,6 +151,7 @@ interface EditorState {
 
   consoles: Record<DeviceId, ConsoleData>;
   browsers: Record<DeviceId, BrowserState>;
+  mib: Record<DeviceId, MibState>;
   windows: ConsoleWindow[];
   toast: string | null;
 
@@ -174,6 +185,8 @@ interface EditorState {
   /** Loads a URL in a device's web browser; `remember` adds the current page to Back. */
   browse: (device: DeviceId, url: string, remember?: boolean) => void;
   browseBack: (device: DeviceId) => void;
+  /** Sends an SNMP request from a device's MIB browser. */
+  snmpRequest: (device: DeviceId, request: SnmpRequest) => void;
   showToast: (text: string) => void;
 }
 
@@ -202,6 +215,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
 
   consoles: {},
   browsers: {},
+  mib: {},
   windows: [],
   toast: null,
 
@@ -246,10 +260,17 @@ export const useEditor = create<EditorState>()((set, get) => ({
         updateConsole(msg.device, (c) => ({ ...c, text: '' }));
         break;
       case 'console_state':
-        updateConsole(msg.device, (c) => ({ ...c, prompt: msg.prompt, busy: msg.busy }));
+        updateConsole(msg.device, (c) => ({ ...c, prompt: msg.prompt, busy: msg.busy, hidden: msg.hidden }));
         break;
       case 'console_snapshot':
-        updateConsole(msg.device, (c) => ({ ...c, text: msg.text, prompt: msg.prompt, busy: msg.busy, history: msg.history }));
+        updateConsole(msg.device, (c) => ({
+          ...c,
+          text: msg.text,
+          prompt: msg.prompt,
+          busy: msg.busy,
+          hidden: msg.hidden,
+          history: msg.history,
+        }));
         break;
       case 'completion':
         updateConsole(msg.device, (c) => ({ ...c, refill: { line: msg.line, nonce: ++refillNonce } }));
@@ -273,6 +294,9 @@ export const useEditor = create<EditorState>()((set, get) => ({
         set({ browsers: { ...get().browsers, [msg.device]: state } });
         break;
       }
+      case 'snmp':
+        set({ mib: { ...get().mib, [msg.device]: { loading: false, result: msg.result } } });
+        break;
       case 'saved':
         set({ saveState: 'saved' });
         break;
@@ -406,6 +430,11 @@ export const useEditor = create<EditorState>()((set, get) => ({
     get().send({ type: 'browse', device, url });
   },
 
+  snmpRequest: (device, request) => {
+    set({ mib: { ...get().mib, [device]: { loading: true, result: get().mib[device]?.result ?? null } } });
+    get().send({ type: 'snmp', device, request });
+  },
+
   showToast: (toast) => {
     set({ toast });
     window.clearTimeout(toastTimer);
@@ -415,7 +444,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
 
 function updateConsole(device: DeviceId, fn: (c: ConsoleData) => ConsoleData) {
   const consoles = useEditor.getState().consoles;
-  const current = consoles[device] ?? { text: '', prompt: '', busy: false, history: [] };
+  const current = consoles[device] ?? { text: '', prompt: '', busy: false, hidden: false, history: [] };
   useEditor.setState({ consoles: { ...consoles, [device]: fn(current) } });
 }
 

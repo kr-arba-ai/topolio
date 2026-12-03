@@ -28,6 +28,8 @@ pub enum DeviceKind {
     Pc,
     /// A host with services (DNS, DHCP, HTTP, NTP).
     Server,
+    /// Firewall appliance (security levels, stateful inspection, object NAT).
+    Firewall,
 }
 
 /// What a device asks the topology to do.
@@ -42,11 +44,23 @@ pub enum Action {
     ConfigChanged,
     /// Prompt or busy state of the console changed.
     ConsoleStateChanged,
+    /// Something clients show changed (a syslog message arrived): only
+    /// send the topology again.
+    ViewChanged,
     /// The web browser finished loading a page (or gave up).
     Browser(crate::pc::BrowserPage),
+    /// The MIB browser got its answer (or gave up).
+    Snmp(crate::pc::SnmpResult),
     /// A frame was dropped on purpose (access list, port security). It
     /// shows up in the packet list as a `DROP` event on `iface`'s cable.
     Dropped { iface: usize, frame: Frame, reason: String },
+    /// A log message (`%LINK-3-UPDOWN: ...`): kept in the log buffer,
+    /// printed on the console when console logging is on and sent to
+    /// syslog servers (`logging host`).
+    Log(String),
+    /// A management packet (Telnet, SSH, SNMP) reached the device's IP
+    /// stack: handled by the device's management plane (`mgmt.rs`).
+    Mgmt { iface: usize, pkt: crate::packet::Ipv4Packet },
 }
 
 /// A wake-up a device asked for. `generation` lets stale timeouts be ignored.
@@ -72,6 +86,10 @@ pub enum Timer {
     NtpPoll { generation: u64 },
     /// Router / layer 3 switch: OSPF, RIP and NAT timers (every second).
     RoutingTick,
+    /// PC: Telnet/SSH connection attempt timed out.
+    RemoteStep { generation: u64 },
+    /// PC: the MIB browser's request timed out.
+    SnmpStep { generation: u64 },
 }
 
 /// Result of one line of console input.
@@ -105,6 +123,7 @@ pub enum Node {
 impl Node {
     pub fn kind(&self) -> DeviceKind {
         match self {
+            Node::Router(r) if r.is_firewall() => DeviceKind::Firewall,
             Node::Router(_) => DeviceKind::Router,
             Node::Switch(s) if s.is_layer3() => DeviceKind::L3Switch,
             Node::Switch(_) => DeviceKind::Switch,
@@ -215,7 +234,15 @@ impl Node {
         match self {
             Node::Router(r) => r.rt.ping.is_some(),
             Node::Switch(s) => s.is_busy(),
-            Node::Pc(p) => p.rt.job.is_some(),
+            Node::Pc(p) => p.is_busy(),
+        }
+    }
+
+    /// The console prompt asks for a password (input is not shown).
+    pub fn console_hidden(&self) -> bool {
+        match self {
+            Node::Pc(p) => p.console_hidden(),
+            _ => self.ios_shell().is_some_and(|s| s.cli.pending.hidden()),
         }
     }
 
@@ -233,9 +260,14 @@ impl Node {
                 r.rt.now_ms = now;
                 let mut outcome = crate::cli::console_input(r, line, now);
                 outcome.actions = r.finish_actions(outcome.actions);
+                outcome.actions = self.process_mgmt(outcome.actions, now);
                 outcome
             }
-            Node::Switch(s) => crate::cli::console_input(s, line, now),
+            Node::Switch(s) => {
+                let mut outcome = crate::cli::console_input(s, line, now);
+                outcome.actions = self.process_mgmt(outcome.actions, now);
+                outcome
+            }
             Node::Pc(p) => p.console_input(line, now),
         }
     }
@@ -254,35 +286,49 @@ impl Node {
         match self {
             Node::Router(r) => {
                 let actions = r.abort_ping();
-                r.finish_actions(actions)
+                let actions = r.finish_actions(actions);
+                self.process_mgmt(actions, 0)
             }
-            Node::Switch(s) => s.interrupt(0),
+            Node::Switch(s) => {
+                let actions = s.interrupt(0);
+                self.process_mgmt(actions, 0)
+            }
             Node::Pc(p) => p.interrupt(),
         }
     }
 
     pub fn receive(&mut self, port: usize, frame: Frame, now: u64) -> Vec<Action> {
-        match self {
+        let actions = match self {
             Node::Router(r) => {
                 r.rt.now_ms = now;
                 let actions = r.receive(port, frame, now);
                 r.finish_actions(actions)
             }
             Node::Switch(s) => s.receive(port, frame, now),
-            Node::Pc(p) => p.receive(port, frame, now),
-        }
+            Node::Pc(p) => return p.receive(port, frame, now),
+        };
+        self.process_mgmt(actions, now)
     }
 
     pub fn on_timer(&mut self, timer: Timer, now: u64) -> Vec<Action> {
-        match self {
+        let mut actions = match self {
             Node::Router(r) => {
                 r.rt.now_ms = now;
                 let actions = r.on_timer(timer, now);
                 r.finish_actions(actions)
             }
             Node::Switch(s) => s.on_timer(timer, now),
-            Node::Pc(p) => p.on_timer(timer, now),
+            Node::Pc(p) => return p.on_timer(timer, now),
+        };
+        // VTY exec timeouts, checked on a timer every device already has.
+        let tick = match self {
+            Node::Router(_) => matches!(timer, Timer::RoutingTick),
+            _ => matches!(timer, Timer::LacpTick),
+        };
+        if tick {
+            actions.extend(self.mgmt_tick(now));
         }
+        self.process_mgmt(actions, now)
     }
 
     /// Called when a port loses its link: drop what was learned through it.
@@ -301,6 +347,7 @@ impl Node {
 
     pub fn boot_banner(&self) -> String {
         match self {
+            Node::Router(r) if r.is_firewall() => crate::asa::boot_banner(),
             Node::Router(_) => crate::router::boot_banner(),
             Node::Switch(s) => crate::switch::boot_banner(s.is_layer3()),
             Node::Pc(p) => crate::pc::boot_banner(p.is_server()),

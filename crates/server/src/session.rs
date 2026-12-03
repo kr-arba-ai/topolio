@@ -193,6 +193,7 @@ impl Session {
                         text: c.text,
                         prompt: c.prompt,
                         busy: c.busy,
+                        hidden: c.hidden,
                         history: c.history,
                     });
                 }
@@ -237,6 +238,13 @@ impl Session {
                     replies.push(ServerMsg::Error { message });
                 }
             }
+            ClientMsg::Snmp { device, request } => {
+                changed = false;
+                if let Err(message) = topo.snmp_request(device, request) {
+                    replies.push(ServerMsg::Error { message });
+                }
+            }
+            ClientMsg::ClearSyslog { device } => topo.clear_syslog(device),
             ClientMsg::UsePcDhcp { device } => {
                 if let Err(message) = topo.set_pc_dhcp(device) {
                     replies.push(ServerMsg::Error { message });
@@ -296,10 +304,11 @@ impl Session {
             let msg = match event {
                 SimEvent::Console { device, text } => ServerMsg::Console { device, text },
                 SimEvent::ConsoleClear { device } => ServerMsg::ConsoleClear { device },
-                SimEvent::ConsoleState { device, prompt, busy } => ServerMsg::ConsoleState { device, prompt, busy },
+                SimEvent::ConsoleState { device, prompt, busy, hidden } => ServerMsg::ConsoleState { device, prompt, busy, hidden },
                 SimEvent::Packet(_) if self.capturing.load(Ordering::SeqCst) == 0 => continue,
                 SimEvent::Packet(p) => ServerMsg::Packet(p),
                 SimEvent::Browser { device, page } => ServerMsg::Browser { device, page },
+                SimEvent::Snmp { device, result } => ServerMsg::Snmp { device, result },
             };
             self.broadcast(&msg);
         }

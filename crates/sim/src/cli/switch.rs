@@ -47,6 +47,9 @@ impl IosDevice for Switch {
     fn run_own(&mut self, cmd: Cmd, args: &[Arg], now: u64, actions: &mut Vec<Action>) {
         let say = |actions: &mut Vec<Action>, text: String| actions.push(Action::Console(text));
         let mode = self.shell.mode;
+        if !self.is_layer3() && self.run_l2_mgmt(cmd, args, now, actions) {
+            return;
+        }
         match cmd {
             Cmd::ShowMacAddressTable => say(actions, self.show_mac_address_table(now)),
             Cmd::ClearMacAddressTable => self.rt.mac_table.clear(),
@@ -330,8 +333,15 @@ impl IosDevice for Switch {
             }
             out.push_str("!\n");
         }
-        if let Some(engine) = self.l3.as_ref() {
-            engine.config_global_lines(out);
+        match self.l3.as_ref() {
+            Some(engine) if self.mgmt_only => {
+                engine.acl_config_lines(out);
+                if let Some(gw) = self.default_gateway {
+                    let _ = writeln!(out, "ip default-gateway {gw}\n!");
+                }
+            }
+            Some(engine) => engine.config_global_lines(out),
+            None => {}
         }
     }
 
@@ -361,6 +371,71 @@ impl IosDevice for Switch {
 }
 
 impl Switch {
+    /// Management address of a layer 2 switch: `interface vlan N` +
+    /// `ip address`, `ip default-gateway`, ping, standard access lists
+    /// (for `access-class`). False when `cmd` is not one of these.
+    fn run_l2_mgmt(&mut self, cmd: Cmd, args: &[Arg], now: u64, actions: &mut Vec<Action>) -> bool {
+        let mode = self.shell.mode;
+        match cmd {
+            Cmd::InterfaceVlan => {
+                let vlan = num_arg(args, 0) as u16;
+                self.mgmt_engine();
+                self.ensure_svi(vlan);
+                self.shell.mode = CliMode::SviConfig(vlan);
+                actions.push(Action::ConfigChanged);
+            }
+            Cmd::NoInterfaceVlan => {
+                if self.remove_svi(num_arg(args, 0) as u16) {
+                    actions.push(Action::ConfigChanged);
+                }
+            }
+            Cmd::IpDefaultGateway | Cmd::NoIpDefaultGateway => {
+                let gw = (cmd == Cmd::IpDefaultGateway).then(|| super::commands::ip_arg(args, 0));
+                self.default_gateway = gw;
+                let engine = self.mgmt_engine();
+                engine.static_routes.retain(|r| r.network != std::net::Ipv4Addr::UNSPECIFIED);
+                if let Some(gw) = gw {
+                    engine.static_routes.push(crate::router::StaticRoute {
+                        network: std::net::Ipv4Addr::UNSPECIFIED,
+                        mask: std::net::Ipv4Addr::UNSPECIFIED,
+                        target: crate::router::RouteTarget::NextHop(gw),
+                    });
+                }
+                actions.push(Action::ConfigChanged);
+            }
+            Cmd::IpAddress | Cmd::NoIpAddress => {
+                let CliMode::SviConfig(vlan) = mode else { return false };
+                let Some(index) = self.svi(vlan) else { return true };
+                self.delegate(cmd, args, CliMode::InterfaceConfig(index), now, actions);
+            }
+            Cmd::Ping | Cmd::ShowIpInterfaceBrief if self.l3.is_none() => {
+                if cmd == Cmd::ShowIpInterfaceBrief {
+                    actions.push(Action::Console(self.show_ip_interface_brief()));
+                } else {
+                    actions.push(Action::Console("% Unrecognized host or address, or protocol not running (no management address: interface vlan 1).\n".into()));
+                }
+            }
+            Cmd::ShowIpInterfaceBrief => actions.push(Action::Console(self.show_ip_interface_brief())),
+            Cmd::Ping => self.delegate(cmd, args, CliMode::GlobalConfig, now, actions),
+            Cmd::AccessListPermit
+            | Cmd::AccessListDeny
+            | Cmd::NoAccessList
+            | Cmd::IpAccessListStandard
+            | Cmd::IpAccessListExtended
+            | Cmd::NoIpAccessList
+            | Cmd::ShowAccessLists => {
+                self.mgmt_engine();
+                self.delegate(cmd, args, CliMode::GlobalConfig, now, actions);
+            }
+            _ if matches!(mode, CliMode::AclConfig(..)) => {
+                self.mgmt_engine();
+                self.delegate(cmd, args, mode, now, actions);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Runs a router command on the routing engine of a layer 3 switch.
     /// `engine_mode` is the mode the command runs in there (e.g. the
     /// SVI's interface mode); a DHCP pool mode is carried back.

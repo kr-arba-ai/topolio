@@ -10,7 +10,9 @@
 //!
 //! A device type opts in by implementing [`IosDevice`].
 
+mod asa;
 mod commands;
+mod mgmt;
 pub mod parser;
 mod portsec;
 mod router;
@@ -69,6 +71,14 @@ pub enum CliMode {
     PolicyClassConfig(usize, usize),
     /// `zone-pair security NAME ...`.
     ZonePairConfig(usize),
+    /// `line console 0` (false) or `line vty 0 4` (true).
+    LineConfig(bool),
+    /// Firewall: `object network NAME` (index into the objects).
+    NetworkObject(usize),
+    /// Firewall: `policy-map global_policy`.
+    AsaPolicyMap,
+    /// Firewall: `class inspection_default` inside the policy map.
+    AsaPolicyClass,
 }
 
 /// Which command set a device understands.
@@ -77,6 +87,8 @@ pub enum Platform {
     Router,
     Switch,
     L3Switch,
+    /// The firewall appliance (its own command syntax).
+    Asa,
 }
 
 /// The parts of an IOS device the command line itself owns. Saved inline
@@ -95,6 +107,17 @@ pub struct IosShell {
     /// Ports selected with `interface range`.
     #[serde(skip)]
     pub range: Vec<usize>,
+    /// Passwords, users, lines, SNMP and logging (see `mgmt.rs`).
+    #[serde(default, skip_serializing_if = "crate::mgmt::MgmtConfig::is_default")]
+    pub mgmt: crate::mgmt::MgmtConfig,
+    /// Login / password prompt state and where the input comes from (the
+    /// console, or a VTY session swapped in). `mode` and `range` above
+    /// are the current session's; `cli.mode` and `cli.range` are unused.
+    #[serde(skip)]
+    pub cli: crate::mgmt::CliState,
+    /// VTY sessions, log buffer, counters.
+    #[serde(skip)]
+    pub mgmt_rt: crate::mgmt::MgmtRuntime,
 }
 
 impl IosShell {
@@ -105,7 +128,20 @@ impl IosShell {
             history: VecDeque::new(),
             mode: CliMode::UserExec,
             range: Vec::new(),
+            mgmt: Default::default(),
+            cli: Default::default(),
+            mgmt_rt: Default::default(),
         }
+    }
+
+    /// Exchanges the current session's state with `other` (used to run a
+    /// VTY session's line and to put the console back afterwards).
+    pub fn swap_cli(&mut self, other: &mut crate::mgmt::CliState) {
+        std::mem::swap(&mut self.mode, &mut other.mode);
+        std::mem::swap(&mut self.range, &mut other.range);
+        std::mem::swap(&mut self.cli.pending, &mut other.pending);
+        std::mem::swap(&mut self.cli.origin, &mut other.origin);
+        std::mem::swap(&mut self.cli.close, &mut other.close);
     }
 }
 
@@ -140,6 +176,16 @@ pub trait IosDevice {
 
     fn show_version(&self) -> String;
 
+    /// A platform with its own `show running-config` format (the firewall).
+    fn own_running_config(&self) -> Option<String> {
+        None
+    }
+
+    /// Simulated clock (UTC ms) for log timestamps; `None` without one.
+    fn clock_ms(&self, _now: u64) -> Option<u64> {
+        None
+    }
+
     /// A port was shut down or re-enabled.
     fn port_config_changed(&mut self, _port: usize) {}
 
@@ -166,6 +212,10 @@ pub trait IosDevice {
                 | CliMode::PolicyMapConfig(_)
                 | CliMode::PolicyClassConfig(..)
                 | CliMode::ZonePairConfig(_)
+                | CliMode::LineConfig(_)
+                | CliMode::NetworkObject(_)
+                | CliMode::AsaPolicyMap
+                | CliMode::AsaPolicyClass
         )
     }
 }

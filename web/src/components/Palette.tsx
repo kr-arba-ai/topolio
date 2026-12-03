@@ -8,6 +8,7 @@ const CABLES: { cable: CableChoice; label: string; title: string }[] = [
   { cable: 'auto', label: '자동', title: '장치에 맞는 케이블을 자동으로 선택' },
   { cable: 'straight', label: '스트레이트', title: '구리 스트레이트 케이블 (스위치↔라우터, 스위치↔PC)' },
   { cable: 'crossover', label: '크로스오버', title: '구리 크로스오버 케이블 (같은 종류끼리, 라우터↔PC)' },
+  { cable: 'console', label: '콘솔', title: '콘솔(롤오버) 케이블: PC의 RS 232 ↔ 장비의 Console 포트. PC의 Terminal 탭에서 장비 CLI를 써요' },
 ];
 
 /** Device and cable picker at the bottom of the canvas. */
@@ -80,6 +81,13 @@ export function Palette() {
 
 function CableIcon({ cable }: { cable: CableChoice }) {
   if (cable === 'auto') return <Icon name="bolt" size={30} />;
+  if (cable === 'console') {
+    return (
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+        <path d="M4 26 C 12 26, 10 4, 26 4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+      </svg>
+    );
+  }
   return (
     <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
       <line

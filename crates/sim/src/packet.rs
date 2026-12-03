@@ -17,6 +17,10 @@ pub const DHCP_SERVER_PORT: u16 = 67;
 pub const DHCP_CLIENT_PORT: u16 = 68;
 pub const DNS_PORT: u16 = 53;
 pub const HTTP_PORT: u16 = 80;
+pub const SSH_PORT: u16 = 22;
+pub const TELNET_PORT: u16 = 23;
+pub const SNMP_PORT: u16 = 161;
+pub const SYSLOG_PORT: u16 = 514;
 pub const NTP_PORT: u16 = 123;
 pub const RIP_PORT: u16 = 520;
 /// IKE / ISAKMP (IPsec key exchange).
@@ -200,6 +204,8 @@ pub struct TcpSegment {
     pub ack: u32,
     pub flags: TcpFlags,
     pub http: Option<HttpMessage>,
+    /// Terminal traffic of a Telnet or SSH session (see `remote.rs`).
+    pub app: Option<crate::remote::TcpApp>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -300,6 +306,10 @@ pub enum UdpData {
     Rip(crate::rip::RipMessage),
     /// IKE (ISAKMP) key exchange for IPsec (UDP 500). See `crypto.rs`.
     Isakmp(crate::crypto::IsakmpMessage),
+    /// SNMP requests and responses (UDP 161). See `snmp.rs`.
+    Snmp(crate::snmp::SnmpMessage),
+    /// Log messages for a syslog server (UDP 514). See `syslog.rs`.
+    Syslog(crate::syslog::SyslogMessage),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,7 +361,8 @@ pub struct DhcpMessage {
     pub dns: Option<Ipv4Addr>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum IcmpType {
     EchoReply,
     DestinationUnreachable,
@@ -395,7 +406,7 @@ impl Frame {
             FramePayload::Arp(_) => PacketKind::Arp,
             FramePayload::Bpdu(_) => PacketKind::Stp,
             FramePayload::Lacp(_) => PacketKind::Lacp,
-            FramePayload::Ipv4(p) => match p.payload {
+            FramePayload::Ipv4(p) => match &p.payload {
                 IpPayload::Icmp(_) => PacketKind::Icmp,
                 IpPayload::Udp(UdpDatagram { data: UdpData::Dhcp(_), .. }) => PacketKind::Dhcp,
                 IpPayload::Udp(UdpDatagram { data: UdpData::Hsrp(_), .. }) => PacketKind::Hsrp,
@@ -406,7 +417,12 @@ impl Frame {
                 IpPayload::Gre(_) => PacketKind::Gre,
                 IpPayload::Esp(_) => PacketKind::Esp,
                 IpPayload::Udp(UdpDatagram { data: UdpData::Isakmp(_), .. }) => PacketKind::Isakmp,
+                IpPayload::Udp(UdpDatagram { data: UdpData::Snmp(_), .. }) => PacketKind::Snmp,
+                IpPayload::Udp(UdpDatagram { data: UdpData::Syslog(_), .. }) => PacketKind::Syslog,
                 IpPayload::Tcp(TcpSegment { http: Some(_), .. }) => PacketKind::Http,
+                IpPayload::Tcp(TcpSegment { app: Some(app), .. }) => app.kind(),
+                IpPayload::Tcp(TcpSegment { src_port: TELNET_PORT, .. } | TcpSegment { dst_port: TELNET_PORT, .. }) => PacketKind::Telnet,
+                IpPayload::Tcp(TcpSegment { src_port: SSH_PORT, .. } | TcpSegment { dst_port: SSH_PORT, .. }) => PacketKind::Ssh,
                 IpPayload::Tcp(_) => PacketKind::Tcp,
             },
         }
@@ -554,6 +570,8 @@ impl Ipv4Packet {
             IpPayload::Gre(inner) => format!("GRE {} → {} [{}]", p.src, p.dst, inner.summary()),
             IpPayload::Esp(e) => e.summary(p.src, p.dst),
             IpPayload::Udp(UdpDatagram { data: UdpData::Isakmp(m), .. }) => m.summary(p.src, p.dst),
+            IpPayload::Udp(UdpDatagram { data: UdpData::Snmp(m), .. }) => format!("{} → {} {}", p.src, p.dst, m.summary()),
+            IpPayload::Udp(UdpDatagram { data: UdpData::Syslog(m), .. }) => m.summary(),
             IpPayload::Icmp(m) => {
                 format!("{} {} → {} (seq {})", m.kind.label(), p.src, p.dst, m.seq)
             }
@@ -593,6 +611,9 @@ impl Ipv4Packet {
             },
             IpPayload::Udp(UdpDatagram { data: UdpData::Rip(r), .. }) => r.summary(p.src, p.dst),
             IpPayload::Ospf(o) => o.summary(p.src, p.dst),
+            IpPayload::Tcp(TcpSegment { app: Some(app), src_port, .. }) => {
+                app.summary(*src_port == TELNET_PORT || *src_port == SSH_PORT)
+            }
             IpPayload::Tcp(t) => match &t.http {
                 Some(HttpMessage::Request { method, host, path }) => format!("{method} http://{host}{path} HTTP/1.0"),
                 Some(HttpMessage::Response { status, reason, body }) => {
@@ -701,6 +722,9 @@ impl Ipv4Packet {
                         .field("Acknowledgment number", format!("{} (relative)", t.ack))
                         .field("Flags", t.flags.label()),
                 );
+                if let Some(app) = &t.app {
+                    layers.push(app.layer());
+                }
                 match &t.http {
                     Some(HttpMessage::Request { method, host, path }) => layers.push(
                         Layer::new("HTTP")
@@ -733,6 +757,14 @@ impl Ipv4Packet {
             }
             IpPayload::Esp(e) => layers.push(e.layer()),
             IpPayload::Udp(UdpDatagram { src_port, dst_port, data: UdpData::Isakmp(m) }) => {
+                layers.push(Layer::new("UDP").field("Source port", src_port).field("Destination port", dst_port));
+                layers.push(m.layer());
+            }
+            IpPayload::Udp(UdpDatagram { src_port, dst_port, data: UdpData::Snmp(m) }) => {
+                layers.push(Layer::new("UDP").field("Source port", src_port).field("Destination port", dst_port));
+                layers.push(m.layer());
+            }
+            IpPayload::Udp(UdpDatagram { src_port, dst_port, data: UdpData::Syslog(m) }) => {
                 layers.push(Layer::new("UDP").field("Source port", src_port).field("Destination port", dst_port));
                 layers.push(m.layer());
             }

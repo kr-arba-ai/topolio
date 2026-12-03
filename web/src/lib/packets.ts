@@ -15,6 +15,10 @@ const KIND_COLORS: Record<string, string> = {
   GRE: '#0284c7',
   ESP: '#4f46e5',
   ISAKMP: '#a21caf',
+  TELNET: '#b45309',
+  SSH: '#15803d',
+  SNMP: '#be185d',
+  SYSLOG: '#57534e',
   FIREWALL: '#b91c1c',
   DROP: '#dc2626',
 };

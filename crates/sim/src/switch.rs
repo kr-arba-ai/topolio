@@ -270,6 +270,13 @@ pub struct Switch {
     /// Layer 3 switch: SVIs, routing table, ARP, HSRP, DHCP server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l3: Option<Box<Router>>,
+    /// The engine above only carries the management address of a layer 2
+    /// switch (`interface vlan 1` + `ip default-gateway`): no routing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mgmt_only: bool,
+    /// `ip default-gateway` of a layer 2 switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_gateway: Option<std::net::Ipv4Addr>,
     #[serde(skip)]
     pub rt: SwitchRuntime,
 }
@@ -314,6 +321,8 @@ impl Switch {
             stp_priorities: Vec::new(),
             port_channels: Vec::new(),
             l3: None,
+            mgmt_only: false,
+            default_gateway: None,
             rt: SwitchRuntime::default(),
         }
     }
@@ -326,7 +335,19 @@ impl Switch {
     }
 
     pub fn is_layer3(&self) -> bool {
-        self.l3.is_some()
+        self.l3.is_some() && !self.mgmt_only
+    }
+
+    /// The IP stack of a layer 2 switch, created by its first `interface
+    /// vlan`: SVIs for management, no routing between them.
+    pub fn mgmt_engine(&mut self) -> &mut Router {
+        if self.l3.is_none() {
+            let mut engine = Router::engine();
+            engine.ip_routing = false;
+            self.l3 = Some(Box::new(engine));
+            self.mgmt_only = true;
+        }
+        self.l3.as_mut().expect("engine just created")
     }
 
     /// Fills in settings missing from topologies saved before VLANs existed.
@@ -879,7 +900,7 @@ impl Switch {
         };
         self.send_out(&frame, vlan, out_ports, &mut actions);
         // The SVI is a member of the VLAN too.
-        if frame.dst.is_multicast() && self.is_layer3() {
+        if frame.dst.is_multicast() && self.l3.is_some() {
             actions.extend(self.to_engine(vlan, &frame, port, now));
         }
         actions

@@ -273,6 +273,13 @@ button {
   stroke-width: 2;
 }
 
+.link-line.console,
+.rubber.console {
+  stroke: #4f7fd9;
+  stroke-dasharray: 2 5;
+  stroke-linecap: round;
+}
+
 .link-line.crossover,
 .rubber.crossover {
   stroke-dasharray: 7 5;
@@ -858,6 +865,114 @@ body.resizing-columns {
   padding: 0;
   font: inherit;
   background: transparent;
+}
+
+.input-line input.secret {
+  /* Like a real console, a password is not shown while typed. */
+  color: transparent;
+  caret-color: currentColor;
+}
+
+.terminal-banner {
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line, #e5e7eb);
+  font-size: 12px;
+}
+
+.terminal-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 24px;
+  text-align: center;
+}
+
+.mib {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  min-height: 0;
+}
+
+.mib-form {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1.4fr 0.9fr;
+  gap: 8px;
+  align-items: end;
+}
+
+.mib-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 10px;
+  min-height: 0;
+}
+
+.mib-tree {
+  overflow: auto;
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: 6px;
+  padding: 6px 0;
+  font-size: 12px;
+}
+
+.mib-tree button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 3px 8px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.mib-tree button:hover,
+.mib-tree button.active {
+  background: #eef2ff;
+}
+
+.mib-results {
+  overflow: auto;
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: 6px;
+}
+
+.mib-results table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.mib-results th,
+.mib-results td {
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: top;
+}
+
+.mib-error {
+  color: #b91c1c;
+  padding: 8px;
+}
+
+.syslog-table td.sev-0,
+.syslog-table td.sev-1,
+.syslog-table td.sev-2,
+.syslog-table td.sev-3 {
+  color: #b91c1c;
+}
+
+.syslog-table td.sev-4 {
+  color: #b45309;
 }
 
 .iface-table {
@@ -1640,4 +1755,16 @@ body.resizing-columns {
   padding: 6px 9px;
   border: 1px solid var(--line-strong);
   border-radius: 8px;
+}
+
+.mib-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.mib-form input,
+.mib-form select {
+  padding: 5px 7px;
 }

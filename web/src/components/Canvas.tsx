@@ -463,7 +463,7 @@ export function Canvas() {
                 <g key={l.id} className={`link ${selected ? 'selected' : ''}`} onClick={(e) => onLinkClick(e, l)}>
                   <line className="link-hit" x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
                   <line
-                    className={`link-line ${l.cable === 'crossover' ? 'crossover' : ''}`}
+                    className={`link-line ${l.cable === 'crossover' || l.cable === 'console' ? l.cable : ''}`}
                     x1={a.x}
                     y1={a.y}
                     x2={b.x}
@@ -478,7 +478,7 @@ export function Canvas() {
 
           {rubberFrom && mouse && (
             <line
-              className={`rubber ${tool.kind === 'cable' && tool.cable === 'crossover' ? 'crossover' : ''}`}
+              className={`rubber ${tool.kind === 'cable' && (tool.cable === 'crossover' || tool.cable === 'console') ? tool.cable : ''}`}
               x1={rubberFrom.x}
               y1={rubberFrom.y}
               x2={mouse.x}
@@ -587,7 +587,15 @@ export function Canvas() {
         </div>
       )}
 
-      {menu && <InterfaceMenu device={menu.device} at={menu.screen} onPick={onPickInterface} onClose={() => setMenu(null)} />}
+      {menu && (
+        <InterfaceMenu
+          device={menu.device}
+          at={menu.screen}
+          consoleCable={tool.kind === 'cable' && tool.cable === 'console'}
+          onPick={onPickInterface}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }

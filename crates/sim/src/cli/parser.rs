@@ -275,6 +275,148 @@ pub enum Cmd {
     ShowPolicyMapSessions,
     ShowClassMapInspect,
     ClearZonePairSessions,
+    // management: passwords, users, lines, SSH (see `cli/mgmt.rs`)
+    EnableSecret,
+    EnablePassword,
+    NoEnableSecret,
+    NoEnablePassword,
+    UsernameSecret,
+    UsernamePassword,
+    UsernamePrivSecret,
+    UsernamePrivPassword,
+    NoUsername,
+    IpDomainName,
+    NoIpDomainName,
+    CryptoKeyGenerateRsa,
+    CryptoKeyGenerateRsaModulus,
+    CryptoKeyZeroizeRsa,
+    IpSshVersion,
+    NoIpSshVersion,
+    LineCon,
+    LineVty,
+    BannerMotd,
+    NoBannerMotd,
+    ServicePasswordEncryption,
+    NoServicePasswordEncryption,
+    LinePassword,
+    NoLinePassword,
+    Login,
+    NoLogin,
+    LoginLocal,
+    TransportInput,
+    AccessClassIn,
+    NoAccessClassIn,
+    ExecTimeout,
+    ExecTimeoutMinutes,
+    NoExecTimeout,
+    LoggingSynchronous,
+    ShowUsers,
+    ShowIpSsh,
+    ShowSsh,
+    // SNMP
+    SnmpCommunity,
+    SnmpCommunityAcl,
+    NoSnmpCommunity,
+    SnmpLocation,
+    SnmpContact,
+    NoSnmpLocation,
+    NoSnmpContact,
+    ShowSnmp,
+    ShowSnmpCommunity,
+    // syslog
+    LoggingHost,
+    NoLoggingHost,
+    LoggingTrap,
+    NoLoggingTrap,
+    LoggingConsole,
+    NoLoggingConsole,
+    ServiceTimestamps,
+    NoServiceTimestamps,
+    ShowLogging,
+    ClearLogging,
+    // layer 2 switch management address
+    IpDefaultGateway,
+    NoIpDefaultGateway,
+    /// A firewall command (see `cli/asa.rs`), told apart by its first word.
+    Asa(AsaCmd),
+}
+
+/// Firewall appliance commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsaCmd {
+    Nameif,
+    NoNameif,
+    SecurityLevel,
+    NoSecurityLevel,
+    IpAddress,
+    NoIpAddress,
+    Route,
+    NoRoute,
+    ObjectNetwork,
+    NoObjectNetwork,
+    ObjSubnet,
+    ObjHost,
+    ObjNat,
+    NoObjNat,
+    AccessList,
+    NoAccessList,
+    AccessGroup,
+    NoAccessGroup,
+    SameSecurity,
+    NoSameSecurity,
+    PolicyMap,
+    PolicyClass,
+    Inspect,
+    NoInspect,
+    DhcpdAddress,
+    NoDhcpdAddress,
+    DhcpdDns,
+    NoDhcpdDns,
+    DhcpdEnable,
+    NoDhcpdEnable,
+    TelnetHost,
+    NoTelnetHost,
+    SshHost,
+    NoSshHost,
+    Passwd,
+    AaaSshLocal,
+    AaaTelnetLocal,
+    NoAaaTelnetLocal,
+    UsernamePassword,
+    UsernamePasswordPriv,
+    NoUsername,
+    EnablePassword,
+    NoEnablePassword,
+    DomainName,
+    CryptoKeyRsa,
+    CryptoKeyRsaModulus,
+    SshVersion,
+    LoggingEnable,
+    NoLoggingEnable,
+    LoggingHost,
+    NoLoggingHost,
+    LoggingTrap,
+    LoggingConsole,
+    NoLoggingConsole,
+    LoggingTimestamp,
+    SnmpCommunity,
+    NoSnmpCommunity,
+    SnmpLocation,
+    SnmpContact,
+    ShowConn,
+    ClearConn,
+    ShowXlate,
+    ClearXlate,
+    ShowRoute,
+    ShowNameif,
+    ShowInterfaceIpBrief,
+    ShowAccessList,
+    ShowNat,
+    ShowDhcpdBinding,
+    ShowArp,
+    Ping,
+    ShowSshSessions,
+    ClearAccessListCounters,
 }
 
 /// One token of a command pattern. The `&str`s are `?` help texts.
@@ -342,20 +484,20 @@ pub struct Spec {
     pub toks: &'static [Tok],
 }
 
-const fn spec(cmd: Cmd, toks: &'static [Tok]) -> Spec {
+pub(super) const fn spec(cmd: Cmd, toks: &'static [Tok]) -> Spec {
     Spec { cmd, toks }
 }
 
 use Tok::*;
 
-const SHOW: Tok = Kw("show", "Show running system information");
-const NO: Tok = Kw("no", "Negate a command or set its defaults");
+pub(super) const SHOW: Tok = Kw("show", "Show running system information");
+pub(super) const NO: Tok = Kw("no", "Negate a command or set its defaults");
 const INTERFACES: Tok = Kw("interfaces", "Interface status and configuration");
-const SHOW_IP: Tok = Kw("ip", "IP information");
-const CONFIG_EXIT: Tok = Kw("exit", "Exit from configure mode");
-const CONFIG_END: Tok = Kw("end", "Exit from configure mode");
-const DO: Tok = Kw("do", "To run exec commands in config mode");
-const SELECT_IFACE: Tok = Kw("interface", "Select an interface to configure");
+pub(super) const SHOW_IP: Tok = Kw("ip", "IP information");
+pub(super) const CONFIG_EXIT: Tok = Kw("exit", "Exit from configure mode");
+pub(super) const CONFIG_END: Tok = Kw("end", "Exit from configure mode");
+pub(super) const DO: Tok = Kw("do", "To run exec commands in config mode");
+pub(super) const SELECT_IFACE: Tok = Kw("interface", "Select an interface to configure");
 const IP_ROUTE: [Tok; 2] = [
     Kw("ip", "Global IP configuration subcommands"),
     Kw("route", "Establish static routes"),
@@ -459,7 +601,7 @@ static PRIV_ONLY: &[Spec] = &[
     ),
 ];
 
-const CLEAR: Tok = Kw("clear", "Reset functions");
+pub(super) const CLEAR: Tok = Kw("clear", "Reset functions");
 
 static ROUTER_PRIV: &[Spec] = &[
     spec(Cmd::ClearArp, &[CLEAR, Kw("arp-cache", "Clear the entire ARP cache")]),
@@ -1135,7 +1277,157 @@ static FIREWALL_PRIV: &[Spec] = &[spec(
     &[CLEAR, ZONE_PAIR, Kw("inspect", "Inspect"), Kw("sessions", "Clear inspect sessions")],
 )];
 
+
+// ----- management (all IOS devices) --------------------------------------
+
+const ENABLE_CFG: Tok = Kw("enable", "Modify enable password parameters");
+const USERNAME: Tok = Kw("username", "Establish User Name Authentication");
+const PRIVILEGE: Tok = Kw("privilege", "Set user privilege level");
+const SECRET: Tok = Kw("secret", "Specify the secret for the user");
+const PASSWORD_KW: Tok = Kw("password", "Specify the password for the user");
+const IP_CFG: Tok = Kw("ip", "Global IP configuration subcommands");
+const CRYPTO_KEY: [Tok; 3] = [Kw("crypto", "Encryption module"), Kw("key", "Long term key operations"), Kw("generate", "Generate new keys")];
+const RSA: Tok = Kw("rsa", "Generate RSA keys");
+const LINE: Tok = Kw("line", "Configure a terminal line");
+const SNMP: Tok = Kw("snmp-server", "Modify SNMP engine parameters");
+const COMMUNITY: Tok = Kw("community", "Enable SNMP; set community string and access privs");
+const LOGGING: Tok = Kw("logging", "Modify message logging facilities");
+const SERVICE: Tok = Kw("service", "Modify use of network based services");
+const TIMESTAMPS: [Tok; 4] = [
+    Kw("timestamps", "Timestamp debug/log messages"),
+    Kw("log", "Timestamp log messages"),
+    Kw("datetime", "Timestamp with date and time"),
+    Kw("msec", "Include milliseconds in timestamp"),
+];
+
+static MGMT_GLOBAL: &[Spec] = &[
+    spec(Cmd::EnableSecret, &[ENABLE_CFG, Kw("secret", "Assign the privileged level secret"), Line("The UNENCRYPTED (cleartext) 'enable' secret")]),
+    spec(Cmd::EnablePassword, &[ENABLE_CFG, Kw("password", "Assign the privileged level password"), Line("The UNENCRYPTED (cleartext) 'enable' password")]),
+    spec(Cmd::NoEnableSecret, &[NO, ENABLE_CFG, Kw("secret", "Assign the privileged level secret")]),
+    spec(Cmd::NoEnablePassword, &[NO, ENABLE_CFG, Kw("password", "Assign the privileged level password")]),
+    spec(Cmd::UsernameSecret, &[USERNAME, Word("User name"), SECRET, Line("The UNENCRYPTED (cleartext) user secret")]),
+    spec(Cmd::UsernamePassword, &[USERNAME, Word("User name"), PASSWORD_KW, Line("The UNENCRYPTED (cleartext) user password")]),
+    spec(Cmd::UsernamePrivSecret, &[USERNAME, Word("User name"), PRIVILEGE, Num(0, 15, "User privilege level"), SECRET, Line("The UNENCRYPTED (cleartext) user secret")]),
+    spec(Cmd::UsernamePrivPassword, &[USERNAME, Word("User name"), PRIVILEGE, Num(0, 15, "User privilege level"), PASSWORD_KW, Line("The UNENCRYPTED (cleartext) user password")]),
+    spec(Cmd::NoUsername, &[NO, USERNAME, Word("User name")]),
+    spec(Cmd::IpDomainName, &[IP_CFG, Kw("domain-name", "Define the default domain name"), Word("Default domain name")]),
+    spec(Cmd::IpDomainName, &[IP_CFG, Kw("domain", "IP DNS Resolver"), Kw("name", "Define the default domain name"), Word("Default domain name")]),
+    spec(Cmd::NoIpDomainName, &[NO, IP_CFG, Kw("domain-name", "Define the default domain name")]),
+    spec(Cmd::CryptoKeyGenerateRsa, &[CRYPTO_KEY[0], CRYPTO_KEY[1], CRYPTO_KEY[2], RSA]),
+    spec(Cmd::CryptoKeyGenerateRsaModulus, &[CRYPTO_KEY[0], CRYPTO_KEY[1], CRYPTO_KEY[2], RSA, Kw("modulus", "Provide number of modulus bits on the command line"), Num(360, 4096, "size of the key modulus")]),
+    spec(Cmd::CryptoKeyGenerateRsaModulus, &[CRYPTO_KEY[0], CRYPTO_KEY[1], CRYPTO_KEY[2], RSA, Kw("general-keys", "Generate a general purpose RSA key pair"), Kw("modulus", "Provide number of modulus bits on the command line"), Num(360, 4096, "size of the key modulus")]),
+    spec(Cmd::CryptoKeyZeroizeRsa, &[CRYPTO_KEY[0], CRYPTO_KEY[1], Kw("zeroize", "Remove keys"), RSA]),
+    spec(Cmd::IpSshVersion, &[IP_CFG, Kw("ssh", "Configure ssh options"), Kw("version", "Specify protocol version to be supported"), Num(1, 2, "Protocol version")]),
+    spec(Cmd::NoIpSshVersion, &[NO, IP_CFG, Kw("ssh", "Configure ssh options"), Kw("version", "Specify protocol version to be supported")]),
+    spec(Cmd::LineCon, &[LINE, Kw("console", "Primary terminal line"), Num(0, 0, "First Line number")]),
+    spec(Cmd::LineVty, &[LINE, Kw("vty", "Virtual terminal"), Num(0, 15, "First Line number"), Num(0, 15, "Last Line number")]),
+    spec(Cmd::LineVty, &[LINE, Kw("vty", "Virtual terminal"), Num(0, 15, "First Line number")]),
+    spec(Cmd::BannerMotd, &[Kw("banner", "Define a login banner"), Kw("motd", "Set Message of the Day banner"), Line("c banner-text c, where 'c' is a delimiting character")]),
+    spec(Cmd::NoBannerMotd, &[NO, Kw("banner", "Define a login banner"), Kw("motd", "Set Message of the Day banner")]),
+    spec(Cmd::ServicePasswordEncryption, &[SERVICE, Kw("password-encryption", "Encrypt system passwords")]),
+    spec(Cmd::NoServicePasswordEncryption, &[NO, SERVICE, Kw("password-encryption", "Encrypt system passwords")]),
+    spec(Cmd::ServiceTimestamps, &[SERVICE, TIMESTAMPS[0], TIMESTAMPS[1], TIMESTAMPS[2], TIMESTAMPS[3]]),
+    spec(Cmd::ServiceTimestamps, &[SERVICE, TIMESTAMPS[0], TIMESTAMPS[1], TIMESTAMPS[2]]),
+    spec(Cmd::NoServiceTimestamps, &[NO, SERVICE, TIMESTAMPS[0], TIMESTAMPS[1], TIMESTAMPS[2], TIMESTAMPS[3]]),
+    spec(Cmd::NoServiceTimestamps, &[NO, SERVICE, TIMESTAMPS[0]]),
+    spec(Cmd::SnmpCommunity, &[SNMP, COMMUNITY, Word("SNMP community string"), Word("RO or RW")]),
+    spec(Cmd::SnmpCommunityAcl, &[SNMP, COMMUNITY, Word("SNMP community string"), Word("RO or RW"), Word("Std IP accesslist allowed access")]),
+    spec(Cmd::NoSnmpCommunity, &[NO, SNMP, COMMUNITY, Word("SNMP community string")]),
+    spec(Cmd::SnmpLocation, &[SNMP, Kw("location", "Text for mib object sysLocation"), Line("The physical location of this node")]),
+    spec(Cmd::SnmpContact, &[SNMP, Kw("contact", "Text for mib object sysContact"), Line("identification of the contact person for this managed node")]),
+    spec(Cmd::NoSnmpLocation, &[NO, SNMP, Kw("location", "Text for mib object sysLocation")]),
+    spec(Cmd::NoSnmpContact, &[NO, SNMP, Kw("contact", "Text for mib object sysContact")]),
+    spec(Cmd::LoggingHost, &[LOGGING, Kw("host", "Set syslog server IP address and parameters"), Ip("IP address of the syslog server")]),
+    spec(Cmd::LoggingHost, &[LOGGING, Ip("IP address of the logging host")]),
+    spec(Cmd::NoLoggingHost, &[NO, LOGGING, Kw("host", "Set syslog server IP address and parameters"), Ip("IP address of the syslog server")]),
+    spec(Cmd::NoLoggingHost, &[NO, LOGGING, Ip("IP address of the logging host")]),
+    spec(Cmd::LoggingTrap, &[LOGGING, Kw("trap", "Set syslog server logging level"), Word("Logging severity level (0-7 or a name)")]),
+    spec(Cmd::NoLoggingTrap, &[NO, LOGGING, Kw("trap", "Set syslog server logging level")]),
+    spec(Cmd::LoggingConsole, &[LOGGING, Kw("console", "Set console logging parameters")]),
+    spec(Cmd::NoLoggingConsole, &[NO, LOGGING, Kw("console", "Set console logging parameters")]),
+];
+
+static LINE_MODE: &[Spec] = &[
+    spec(Cmd::LinePassword, &[Kw("password", "Set a password"), Line("The UNENCRYPTED (cleartext) line password")]),
+    spec(Cmd::NoLinePassword, &[NO, Kw("password", "Set a password")]),
+    spec(Cmd::Login, &[Kw("login", "Enable password checking")]),
+    spec(Cmd::LoginLocal, &[Kw("login", "Enable password checking"), Kw("local", "Local password checking")]),
+    spec(Cmd::NoLogin, &[NO, Kw("login", "Enable password checking")]),
+    spec(Cmd::TransportInput, &[Kw("transport", "Define transport protocols for line"), Kw("input", "Define which protocols to use when connecting to the terminal server"), Line("all | none | telnet | ssh | telnet ssh")]),
+    spec(Cmd::AccessClassIn, &[Kw("access-class", "Filter connections based on an IP access list"), Word("IP access list"), Kw("in", "Filter incoming connections")]),
+    spec(Cmd::NoAccessClassIn, &[NO, Kw("access-class", "Filter connections based on an IP access list"), Word("IP access list"), Kw("in", "Filter incoming connections")]),
+    spec(Cmd::ExecTimeout, &[Kw("exec-timeout", "Set the EXEC timeout"), Num(0, 35791, "Timeout in minutes"), Num(0, 2147483, "Timeout in seconds")]),
+    spec(Cmd::ExecTimeoutMinutes, &[Kw("exec-timeout", "Set the EXEC timeout"), Num(0, 35791, "Timeout in minutes")]),
+    spec(Cmd::NoExecTimeout, &[NO, Kw("exec-timeout", "Set the EXEC timeout")]),
+    spec(Cmd::LoggingSynchronous, &[Kw("logging", "Modify message logging facilities"), Kw("synchronous", "Synchronized message output")]),
+    spec(Cmd::Exit, &[CONFIG_EXIT]),
+    spec(Cmd::End, &[CONFIG_END]),
+    spec(Cmd::Do, &[DO, Line("Exec Command")]),
+];
+
+static MGMT_EXEC: &[Spec] = &[
+    spec(Cmd::ShowUsers, &[SHOW, Kw("users", "Display information about terminal lines")]),
+    spec(Cmd::ShowIpSsh, &[SHOW, SHOW_IP, Kw("ssh", "Information on SSH")]),
+    spec(Cmd::ShowSsh, &[SHOW, Kw("ssh", "Status of SSH server connections")]),
+    spec(Cmd::ShowLogging, &[SHOW, Kw("logging", "Show the contents of logging buffers")]),
+    spec(Cmd::ShowSnmp, &[SHOW, Kw("snmp", "snmp statistics")]),
+    spec(Cmd::ShowSnmpCommunity, &[SHOW, Kw("snmp", "snmp statistics"), Kw("community", "show snmp community")]),
+];
+
+static MGMT_PRIV: &[Spec] = &[spec(Cmd::ClearLogging, &[CLEAR, Kw("logging", "Clear logging buffer")])];
+
+/// A layer 2 switch's management address (`interface vlan 1`).
+static SWITCH_MGMT_GLOBAL: &[Spec] = &[
+    spec(Cmd::InterfaceVlan, &[SELECT_IFACE, SVI_VLAN, VLAN_ID]),
+    spec(Cmd::InterfaceVlan, &[SELECT_IFACE, SVI_NAMED]),
+    spec(Cmd::NoInterfaceVlan, &[NO, SELECT_IFACE, SVI_VLAN, VLAN_ID]),
+    spec(Cmd::IpDefaultGateway, &[IP_CFG, Kw("default-gateway", "Specify default gateway (if not routing IP)"), Ip("IP address of default gateway")]),
+    spec(Cmd::NoIpDefaultGateway, &[NO, IP_CFG, Kw("default-gateway", "Specify default gateway (if not routing IP)")]),
+];
+
+/// A layer 2 switch with a management address can ping and show it.
+static SWITCH_MGMT_EXEC: &[Spec] = &[
+    spec(Cmd::Ping, &[Kw("ping", "Send echo messages"), Ip("Ping destination address")]),
+    spec(
+        Cmd::ShowIpInterfaceBrief,
+        &[
+            SHOW,
+            SHOW_IP,
+            Kw("interface", "IP interface status and configuration"),
+            Kw("brief", "Brief summary of IP status and configuration"),
+        ],
+    ),
+];
+
+static SWITCH_SVI: &[Spec] = &[
+    spec(Cmd::IpAddress, &[IF_IP_ADDRESS[0], IF_IP_ADDRESS[1], Ip("IP address"), Ip("IP subnet mask")]),
+    spec(Cmd::NoIpAddress, &[NO, IF_IP_ADDRESS[0], IF_IP_ADDRESS[1]]),
+];
+
 pub fn specs_for(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
+    let mut specs = base_specs(platform, mode);
+    // Management commands every IOS device has.
+    let extra: &[&'static [Spec]] = match (platform, mode) {
+        (Platform::Asa, _) => &[],
+        (Platform::Switch, CliMode::UserExec) => &[MGMT_EXEC, SWITCH_MGMT_EXEC, ACL_EXEC],
+        (Platform::Switch, CliMode::PrivExec) => &[MGMT_EXEC, MGMT_PRIV, SWITCH_MGMT_EXEC, ACL_EXEC],
+        (_, CliMode::UserExec) => &[MGMT_EXEC],
+        (_, CliMode::PrivExec) => &[MGMT_EXEC, MGMT_PRIV],
+        (Platform::Switch, CliMode::GlobalConfig) => &[MGMT_GLOBAL, SWITCH_MGMT_GLOBAL, ACL_GLOBAL],
+        (Platform::Switch, CliMode::AclConfig(..)) => &[ACL_MODE],
+        (_, CliMode::GlobalConfig) => &[MGMT_GLOBAL],
+        (Platform::Switch, CliMode::SviConfig(_)) => &[SWITCH_SVI, INTERFACE_COMMON],
+        (_, CliMode::LineConfig(_)) => &[LINE_MODE],
+        _ => &[],
+    };
+    specs.extend(extra.iter().flat_map(|g| g.iter()));
+    if platform == Platform::Asa {
+        specs.extend(super::asa::specs(mode));
+    }
+    specs
+}
+
+fn base_specs(platform: Platform, mode: CliMode) -> Vec<&'static Spec> {
     use Platform::*;
     let groups: &[&'static [Spec]] = match (platform, mode) {
         (Router, CliMode::UserExec) => {
@@ -1548,7 +1840,7 @@ mod tests {
     fn help_and_complete() {
         let specs = specs_for(Platform::Router, CliMode::PrivExec);
         let h = help(&specs, "show ip ", &[]).unwrap();
-        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["access-lists", "dhcp", "interface", "nat", "ospf", "protocols", "rip", "route"]);
+        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["access-lists", "dhcp", "interface", "nat", "ospf", "protocols", "rip", "route", "ssh"]);
         assert_eq!(complete(&specs, "conf", &[]).as_deref(), Some("configure "));
         assert_eq!(complete(&specs, "c", &[]), None);
     }
@@ -1563,7 +1855,7 @@ mod tests {
         let parsed = parse(&specs, &tokenize("int fa 0/1"), "int fa 0/1", &ports).unwrap();
         assert_eq!(parsed.args, vec![Arg::Iface(0)]);
         let h = help(&specs, "interface ", &ports).unwrap();
-        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["FastEthernet", "GigabitEthernet", "port-channel", "range"]);
+        assert_eq!(h.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["FastEthernet", "GigabitEthernet", "port-channel", "range", "vlan"]);
         // Routing commands don't exist on a switch.
         assert!(parse(&specs, &tokenize("ip route"), "ip route", &ports).is_err());
         let exec = specs_for(Platform::Switch, CliMode::UserExec);

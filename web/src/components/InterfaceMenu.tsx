@@ -7,6 +7,8 @@ import { Icon } from './Icon';
 export function InterfaceMenu(props: {
   device: DeviceView;
   at: Point;
+  /** The console cable plugs only into console ports. */
+  consoleCable: boolean;
   onPick: (iface: number) => void;
   onClose: () => void;
 }) {
@@ -39,7 +41,18 @@ export function InterfaceMenu(props: {
   return (
     <div ref={ref} className="menu" style={pos}>
       <div className="menu-title">{props.device.name}</div>
-      {props.device.interfaces.filter((i) => i.parent === null && i.tunnel === null).map((i) => {
+      {props.consoleCable && props.device.console_port && (
+        <button
+          className="menu-item"
+          disabled={props.device.console_port.link !== null}
+          onClick={() => props.onPick(props.device.console_port!.index)}
+        >
+          <Icon name="cable" size={18} />
+          <span>{props.device.console_port.name}</span>
+          {props.device.console_port.link !== null && <small>사용 중</small>}
+        </button>
+      )}
+      {!props.consoleCable && props.device.interfaces.filter((i) => i.parent === null && i.tunnel === null).map((i) => {
         const used = i.link !== null;
         return (
           <button key={i.index} className="menu-item" disabled={used} onClick={() => props.onPick(i.index)}>

@@ -2,7 +2,7 @@
 //! The TypeScript mirror lives in `web/src/api/protocol.ts`.
 
 use crate::domain::User;
-use netsim_sim::pc::BrowserPage;
+use netsim_sim::pc::{BrowserPage, SnmpRequest, SnmpResult};
 use netsim_sim::services::Services;
 use netsim_sim::{CableChoice, DeviceId, DeviceKind, Endpoint, LinkId, NoteId, PacketEvent, TopologyView};
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,10 @@ pub enum ClientMsg {
     Browse { device: DeviceId, url: String },
     /// Switch a PC to DHCP and ask for an address.
     UsePcDhcp { device: DeviceId },
+    /// The MIB browser of a PC or server sends an SNMP request.
+    Snmp { device: DeviceId, request: SnmpRequest },
+    /// Empty a server's received syslog messages.
+    ClearSyslog { device: DeviceId },
     /// A text note on the canvas: add, edit its text, move/resize, delete.
     AddNote { x: f64, y: f64, w: f64, h: f64, text: String },
     NoteText { id: NoteId, text: String },
@@ -92,12 +96,15 @@ pub enum ServerMsg {
     Snapshot { topology: TopologyView, can_undo: bool, can_redo: bool },
     Console { device: DeviceId, text: String },
     ConsoleClear { device: DeviceId },
-    ConsoleState { device: DeviceId, prompt: String, busy: bool },
-    ConsoleSnapshot { device: DeviceId, text: String, prompt: String, busy: bool, history: Vec<String> },
+    /// `hidden`: the prompt asks for a password (input not shown).
+    ConsoleState { device: DeviceId, prompt: String, busy: bool, hidden: bool },
+    ConsoleSnapshot { device: DeviceId, text: String, prompt: String, busy: bool, hidden: bool, history: Vec<String> },
     Completion { device: DeviceId, line: String },
     Packet(PacketEvent),
     /// A web browser finished loading a page (or failed).
     Browser { device: DeviceId, page: BrowserPage },
+    /// The MIB browser's answer.
+    Snmp { device: DeviceId, result: SnmpResult },
     Saved,
     Error { message: String },
 }

@@ -130,6 +130,8 @@ pub struct RouterRuntime {
     pub crypto: crate::crypto::CryptoRuntime,
     /// Zone-based firewall sessions (see `firewall.rs`).
     pub firewall: crate::firewall::FirewallRuntime,
+    /// Firewall appliance: connection table (see `asa.rs`).
+    pub asa: crate::asa::AsaRuntime,
     /// Simulated time of the event being handled (set by the topology
     /// before every call into the router).
     pub now_ms: u64,
@@ -183,6 +185,9 @@ pub struct Router {
     /// Zones, class maps, policy maps, zone pairs (see `firewall.rs`).
     #[serde(default, skip_serializing_if = "crate::firewall::FirewallConfig::is_empty")]
     pub firewall: crate::firewall::FirewallConfig,
+    /// Present on the firewall appliance (see `asa.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asa: Option<Box<crate::asa::AsaConfig>>,
     #[serde(skip)]
     pub rt: RouterRuntime,
 }
@@ -191,6 +196,7 @@ fn yes() -> bool {
     true
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) enum SendOutcome {
     Sent,
     ArpPending,
@@ -218,6 +224,7 @@ impl Router {
             acl_bindings: BTreeMap::new(),
             crypto: Default::default(),
             firewall: Default::default(),
+            asa: None,
             rt: RouterRuntime::default(),
         }
     }
@@ -243,6 +250,7 @@ impl Router {
             acl_bindings: BTreeMap::new(),
             crypto: Default::default(),
             firewall: Default::default(),
+            asa: None,
             rt: RouterRuntime::default(),
         }
     }
@@ -535,13 +543,17 @@ impl Router {
         // An active HSRP router also answers for the virtual IP, with the virtual MAC.
         let virtual_mac = self.hsrp_arp_mac(iface, arp.target_ip);
         // NAT: the router also owns its global addresses on the outside.
-        let for_us = arp.target_ip == own.ip || virtual_mac.is_some() || self.nat_owns_global(iface, arp.target_ip);
+        let for_us = arp.target_ip == own.ip || virtual_mac.is_some() || self.nat_owns_global(iface, arp.target_ip)
+            || self.asa_owns_mapped(iface, arp.target_ip);
         // RFC 826: refresh an existing entry, or learn when the request is for us.
         if for_us || self.rt.arp.contains_key(&arp.sender_ip) {
             self.rt.arp.insert(
                 arp.sender_ip,
                 ArpEntry { mac: arp.sender_mac, iface, learned_at_ms: now },
             );
+            if self.asa.is_some() {
+                self.asa_arp_resolved(arp.sender_ip, actions);
+            }
         }
         if for_us && arp.op == ArpOp::Request {
             let mac = virtual_mac.unwrap_or(self.interfaces[iface].mac);
@@ -577,6 +589,9 @@ impl Router {
                 _ => {}
             }
             return;
+        }
+        if self.asa.is_some() {
+            return self.asa_handle_ipv4(iface, src_mac, pkt, now, actions);
         }
         if let Some(reason) = self.acl_denies(iface, AclDir::In, &pkt) {
             self.drop_denied(iface, src_mac, &pkt, reason, actions);
@@ -649,7 +664,16 @@ impl Router {
         actions.push(Action::Dropped { iface, frame, reason });
     }
 
-    fn deliver_local(&mut self, iface: usize, src_mac: MacAddr, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
+    pub(crate) fn deliver_local(&mut self, iface: usize, src_mac: MacAddr, pkt: Ipv4Packet, now: u64, actions: &mut Vec<Action>) {
+        // Telnet, SSH and SNMP are answered by the management plane.
+        let mgmt = matches!(
+            &pkt.payload,
+            IpPayload::Tcp(TcpSegment { dst_port: TELNET_PORT | SSH_PORT, .. }) | IpPayload::Udp(UdpDatagram { dst_port: SNMP_PORT, .. })
+        );
+        if mgmt {
+            actions.push(Action::Mgmt { iface, pkt });
+            return;
+        }
         match pkt.payload {
             IpPayload::Udp(UdpDatagram { dst_port: RIP_PORT, data: UdpData::Rip(msg), .. }) => {
                 self.rip_receive(iface, pkt.src, &msg, now, actions)
@@ -811,6 +835,7 @@ impl Router {
                 }
                 self.crypto_tick(now, &mut actions);
                 self.firewall_tick(now);
+                self.asa_tick(now);
             }
             _ => {}
         }

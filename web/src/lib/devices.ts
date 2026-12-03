@@ -3,6 +3,11 @@ import type { DeviceKind } from '../api/protocol';
 /** How each device type looks and is described in the editor. */
 export const DEVICE_INFO: Record<DeviceKind, { icon: string; label: string; title: string }> = {
   router: { icon: 'router', label: '라우터', title: '라우터 NR-1000 (기가비트 이더넷 3포트)' },
+  firewall: {
+    icon: 'security',
+    label: '방화벽',
+    title: '방화벽 NF-5500 (기가비트 8포트, nameif·security-level·상태 추적·object NAT·ACL·DHCP)',
+  },
   l3_switch: {
     icon: 'lan',
     label: 'L3 스위치',
@@ -10,7 +15,7 @@ export const DEVICE_INFO: Record<DeviceKind, { icon: string; label: string; titl
   },
   switch: { icon: 'device_hub', label: 'L2 스위치', title: 'L2 스위치 NS-2400 (패스트 이더넷 24포트 + 기가비트 2포트, VLAN·STP·LACP)' },
   pc: { icon: 'desktop_windows', label: 'PC', title: 'PC (패스트 이더넷 1포트, 명령 프롬프트·웹 브라우저)' },
-  server: { icon: 'dns', label: '서버', title: '서버 SV-100 (DNS·DHCP·웹(HTTP)·NTP 서비스)' },
+  server: { icon: 'dns', label: '서버', title: '서버 SV-100 (DNS·DHCP·웹(HTTP)·NTP·Syslog 서비스)' },
 };
 
 /** PCs and servers: IP settings, command prompt and web browser instead of IOS. */

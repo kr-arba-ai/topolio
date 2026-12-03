@@ -11,6 +11,7 @@
 
 pub mod acl;
 pub mod addr;
+pub mod asa;
 pub mod crypto;
 pub mod cli;
 pub mod device;
@@ -20,18 +21,22 @@ pub mod firewall;
 pub mod hsrp;
 pub mod interface;
 pub mod lab;
+pub mod mgmt;
 pub mod nat;
 pub mod note;
 pub mod ntp;
 pub mod ospf;
 pub mod packet;
 pub mod pc;
+pub mod remote;
 pub mod portsec;
 pub mod rip;
 pub mod router;
 pub mod services;
+pub mod snmp;
 mod stp;
 pub mod switch;
+pub mod syslog;
 pub mod topology;
 pub mod tunnel;
 pub mod undo;
@@ -42,6 +47,6 @@ pub type LinkId = u32;
 
 pub use events::{Layer, PacketEvent, PacketKind, SimEvent};
 pub use device::DeviceKind;
-pub use topology::{CableChoice, CableType, ConsoleSnapshot, Endpoint, Topology, LINK_DELAY_MS};
+pub use topology::{CableChoice, CableType, ConsoleSnapshot, Endpoint, Topology, CONSOLE_PORT, LINK_DELAY_MS};
 pub use note::{Note, NoteFrame, NoteId};
 pub use view::TopologyView;

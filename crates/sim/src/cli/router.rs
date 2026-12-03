@@ -18,7 +18,11 @@ use std::net::Ipv4Addr;
 
 impl IosDevice for Router {
     fn platform(&self) -> Platform {
-        Platform::Router
+        if self.is_firewall() {
+            Platform::Asa
+        } else {
+            Platform::Router
+        }
     }
     const DEFAULT_HOSTNAME: &'static str = "Router";
 
@@ -42,6 +46,7 @@ impl IosDevice for Router {
     fn run_own(&mut self, cmd: Cmd, args: &[Arg], now: u64, actions: &mut Vec<Action>) {
         let say = |actions: &mut Vec<Action>, text: String| actions.push(Action::Console(text));
         match cmd {
+            Cmd::Asa(c) => self.run_asa(c, args, now, actions),
             Cmd::Ping => self.start_ping(ip_arg(args, 0), actions),
             Cmd::ShowArp => say(actions, self.show_arp(now)),
             Cmd::ShowIpInterfaceBrief => say(actions, self.show_ip_interface_brief()),
@@ -237,7 +242,18 @@ impl IosDevice for Router {
         }
     }
 
+    fn own_running_config(&self) -> Option<String> {
+        self.is_firewall().then(|| self.asa_running_config())
+    }
+
+    fn clock_ms(&self, now: u64) -> Option<u64> {
+        Some(Router::clock_ms(self, now))
+    }
+
     fn show_version(&self) -> String {
+        if self.is_firewall() {
+            return self.asa_show_version();
+        }
         format!(
             "NetSim IOS-style Software, {ROUTER_MODEL} (simulated)\n\
              Build: static routing, OSPF, RIP, NAT/PAT, ACL, GRE tunnels, IPsec VPN, zone-based firewall, DHCP server\n\n\

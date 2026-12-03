@@ -61,11 +61,15 @@ pub fn interfaces(ports: &[Interface], only: Option<usize>) -> String {
 }
 
 pub fn running_config<D: IosDevice>(dev: &D) -> String {
-    let mut body = String::from(
-        "!\nversion 1.0\nno service timestamps log datetime msec\n\
-         no service timestamps debug datetime msec\nno service password-encryption\n!\n",
+    let m = &dev.shell().mgmt;
+    let stamp = if m.logging.timestamps { "service" } else { "no service" };
+    let encrypt = if m.password_encryption { "service" } else { "no service" };
+    let mut body = format!(
+        "!\nversion 1.0\n{stamp} timestamps log datetime msec\n{stamp} timestamps debug datetime msec\n{encrypt} password-encryption\n!\n"
     );
-    let _ = writeln!(body, "hostname {}\n!\n!", dev.shell().hostname);
+    let _ = writeln!(body, "hostname {}\n!", dev.shell().hostname);
+    super::mgmt::config_head_lines(m, &mut body);
+    body.push_str("!\n");
     for (i, ifc) in dev.ports().iter().enumerate() {
         let _ = writeln!(body, "interface {}", ifc.name);
         if let Some(d) = &ifc.description {
@@ -79,7 +83,8 @@ pub fn running_config<D: IosDevice>(dev: &D) -> String {
     }
     dev.config_extra_interfaces(&mut body);
     dev.config_global_lines(&mut body);
-    body.push_str("!\n!\nline con 0\n!\nend\n");
+    super::mgmt::config_tail_lines(&dev.shell().mgmt, &mut body);
+    body.push_str("end\n");
     format!("Building configuration...\n\nCurrent configuration : {} bytes\n{body}\n", body.len())
 }
 

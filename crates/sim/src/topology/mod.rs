@@ -36,7 +36,14 @@ pub struct Device {
     /// The type-specific part, saved as a `router`, `switch` or `pc` field.
     #[serde(flatten)]
     pub node: Node,
+    /// Console port (`Console` on IOS devices, `RS 232` on PCs) for the
+    /// console cable. Derived from the links, never saved.
+    #[serde(skip)]
+    pub console: Option<Interface>,
 }
+
+/// Endpoint index of a device's console port (not one of its ports).
+pub const CONSOLE_PORT: usize = 1000;
 
 /// Tile size of a new device, and of devices saved before sizes existed.
 pub const NODE_SIZE_DEFAULT: f64 = 64.0;
@@ -53,6 +60,12 @@ impl Device {
     pub fn kind(&self) -> DeviceKind {
         self.node.kind()
     }
+
+    /// Creates the console port (after adding or loading the device).
+    fn init_console(&mut self) {
+        let name = if matches!(self.node, Node::Pc(_)) { "RS 232" } else { "Console" };
+        self.console = Some(Interface::new(name.into(), MacAddr::ZERO, true));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +79,8 @@ pub struct Endpoint {
 pub enum CableType {
     Straight,
     Crossover,
+    /// Rollover cable from a PC's RS 232 port to a device's console port.
+    Console,
 }
 
 /// What the user picked in the palette; `Auto` picks the correct cable.
@@ -75,6 +90,7 @@ pub enum CableChoice {
     Auto,
     Straight,
     Crossover,
+    Console,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -106,6 +122,8 @@ pub struct ConsoleSnapshot {
     pub text: String,
     pub prompt: String,
     pub busy: bool,
+    /// The prompt asks for a password.
+    pub hidden: bool,
     /// Saved command history, oldest first.
     pub history: Vec<String>,
 }
@@ -197,6 +215,18 @@ impl Topology {
     pub fn after_load(&mut self) {
         for dev in self.devices.values_mut() {
             dev.node.after_load();
+            dev.init_console();
+        }
+        let console_ends: Vec<(Endpoint, LinkId)> = self
+            .links
+            .values()
+            .flat_map(|l| [(l.a, l.id), (l.b, l.id)])
+            .filter(|(e, _)| e.iface == CONSOLE_PORT)
+            .collect();
+        for (end, id) in console_ends {
+            if let Some(ifc) = self.iface_mut(end) {
+                ifc.link = Some(id);
+            }
         }
         let ids: Vec<DeviceId> = self.devices.keys().copied().collect();
         for &id in &ids {
@@ -231,12 +261,15 @@ impl Topology {
             DeviceKind::L3Switch => (Node::Switch(Switch::new_layer3(next_mac)), L3_SWITCH_MODEL, "L3Switch"),
             DeviceKind::Pc => (Node::Pc(Pc::new(next_mac)), PC_MODEL, "PC"),
             DeviceKind::Server => (Node::Pc(Pc::new_server(next_mac)), SERVER_MODEL, "Server"),
+            DeviceKind::Firewall => (Node::Router(Router::new_firewall(next_mac)), crate::asa::FIREWALL_MODEL, "Firewall"),
         };
         self.next_mac = counter;
 
         let name = self.free_name(prefix);
         let banner = node.boot_banner();
-        self.devices.insert(id, Device { id, model: model.into(), name, x, y, size: NODE_SIZE_DEFAULT, node });
+        let mut device = Device { id, model: model.into(), name, x, y, size: NODE_SIZE_DEFAULT, node, console: None };
+        device.init_console();
+        self.devices.insert(id, device);
         self.console_write(id, banner);
         self.rt.dirty = true;
         // A new switch takes part in spanning tree right away.
@@ -292,6 +325,7 @@ impl Topology {
             port.link = None;
         }
         device.node.after_load();
+        device.init_console();
         let id = device.id;
         self.devices.insert(id, device);
         self.rt.consoles.insert(id, console);
@@ -359,10 +393,21 @@ impl Topology {
                 return Err(format!("{} 포트는 이미 사용 중입니다.", ifc.name));
             }
         }
+        let console = choice == CableChoice::Console || a.iface == CONSOLE_PORT || b.iface == CONSOLE_PORT;
+        if console {
+            let is_pc = |e: Endpoint| self.devices.get(&e.device).is_some_and(|d| matches!(d.node, Node::Pc(_)));
+            if a.iface != CONSOLE_PORT || b.iface != CONSOLE_PORT {
+                return Err("콘솔 케이블은 PC의 RS 232 포트와 장비의 Console 포트를 연결해요.".into());
+            }
+            if is_pc(a) == is_pc(b) {
+                return Err("콘솔 케이블은 PC(또는 서버) 하나와 라우터/스위치/방화벽 하나를 연결해요.".into());
+            }
+        }
         let cable = match choice {
+            _ if console => CableType::Console,
             CableChoice::Straight => CableType::Straight,
             CableChoice::Crossover => CableType::Crossover,
-            CableChoice::Auto => self.correct_cable(a.device, b.device),
+            CableChoice::Auto | CableChoice::Console => self.correct_cable(a.device, b.device),
         };
 
         let id = self.next_link_id;
@@ -426,6 +471,12 @@ impl Topology {
         self.devices.get(&device)?.node.console_complete(line)
     }
 
+    /// The device a PC's console cable leads to (its Terminal app).
+    pub fn terminal_target(&self, pc: DeviceId) -> Option<DeviceId> {
+        let link = self.devices.get(&pc)?.console.as_ref()?.link?;
+        self.links.get(&link)?.other(Endpoint { device: pc, iface: CONSOLE_PORT }).map(|e| e.device)
+    }
+
     /// Ctrl+C in a console window.
     pub fn console_interrupt(&mut self, device: DeviceId) {
         let Some(dev) = self.devices.get_mut(&device) else { return };
@@ -440,6 +491,7 @@ impl Topology {
             text: self.rt.consoles.get(&device).cloned().unwrap_or_default(),
             prompt: node.prompt(),
             busy: node.is_busy(),
+            hidden: node.console_hidden(),
             history: node.history().iter().cloned().collect(),
         })
     }
@@ -489,6 +541,8 @@ impl Topology {
             return Err("서버가 아닙니다.".into());
         };
         services.dhcp.leases = std::mem::take(&mut current.dhcp.leases);
+        // Received syslog messages are kept (cleared only with clear_syslog).
+        services.syslog.entries = std::mem::take(&mut current.syslog.entries);
         // Leases of pools that were removed are given up.
         let pools: Vec<String> = services.dhcp.pools.iter().map(|p| p.name.clone()).collect();
         services.dhcp.leases.retain(|l| pools.contains(&l.pool));
@@ -503,6 +557,26 @@ impl Topology {
             return Err("웹 브라우저는 PC와 서버에만 있어요.".into());
         };
         let actions = pc.browse(url);
+        self.apply(device, actions);
+        Ok(())
+    }
+
+    /// Empties a server's list of received syslog messages.
+    pub fn clear_syslog(&mut self, device: DeviceId) {
+        if let Some(Node::Pc(pc)) = self.devices.get_mut(&device).map(|d| &mut d.node) {
+            if let Some(services) = pc.services.as_mut() {
+                services.syslog.entries.clear();
+                self.rt.dirty = true;
+            }
+        }
+    }
+
+    /// The MIB browser of a PC or server sends an SNMP request.
+    pub fn snmp_request(&mut self, device: DeviceId, request: crate::pc::SnmpRequest) -> Result<(), String> {
+        let Some(Node::Pc(pc)) = self.devices.get_mut(&device).map(|d| &mut d.node) else {
+            return Err("MIB 브라우저는 PC와 서버에만 있어요.".into());
+        };
+        let actions = pc.snmp_start(request);
         self.apply(device, actions);
         Ok(())
     }
@@ -540,8 +614,8 @@ impl Topology {
 
     fn emit_console_state(&mut self, device: DeviceId) {
         let Some(dev) = self.devices.get(&device) else { return };
-        let (prompt, busy) = (dev.node.prompt(), dev.node.is_busy());
-        self.rt.events.push(SimEvent::ConsoleState { device, prompt, busy });
+        let (prompt, busy, hidden) = (dev.node.prompt(), dev.node.is_busy(), dev.node.console_hidden());
+        self.rt.events.push(SimEvent::ConsoleState { device, prompt, busy, hidden });
     }
 
     // ----- clock ---------------------------------------------------------
@@ -598,7 +672,7 @@ impl Topology {
         for action in actions {
             match action {
                 Action::Send { iface, frame } => self.transmit(Endpoint { device, iface }, frame),
-                Action::Console(text) => self.console_write(device, text),
+                Action::Console(text) => self.device_output(device, text),
                 Action::ClearConsole => self.console_clear(device),
                 Action::Schedule { delay_ms, timer } => self.schedule(delay_ms, Task::Timer { device, timer }),
                 Action::ConfigChanged => {
@@ -606,8 +680,13 @@ impl Topology {
                     self.update_link_states(true);
                 }
                 Action::ConsoleStateChanged => self.emit_console_state(device),
+                Action::ViewChanged => self.rt.dirty = true,
                 Action::Browser(page) => self.rt.events.push(SimEvent::Browser { device, page }),
+                Action::Snmp(result) => self.rt.events.push(SimEvent::Snmp { device, result }),
                 Action::Dropped { iface, frame, reason } => self.report_drop(Endpoint { device, iface }, frame, reason),
+                Action::Log(text) => self.device_log(device, text),
+                // Handled by the device itself (see `mgmt.rs`); never reaches here.
+                Action::Mgmt { .. } => {}
             }
         }
     }
@@ -665,3 +744,5 @@ mod links;
 
 #[cfg(test)]
 mod tests;
+
+mod logging;

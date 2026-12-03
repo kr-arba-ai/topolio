@@ -9,13 +9,14 @@ import { useEditor } from '../store/editor';
  * answers with the new configuration from then on).
  */
 
-type ServiceKey = 'dns' | 'dhcp' | 'http' | 'ntp';
+type ServiceKey = 'dns' | 'dhcp' | 'http' | 'ntp' | 'syslog';
 
 const SERVICES: { key: ServiceKey; label: string; hint: string }[] = [
   { key: 'dns', label: 'DNS', hint: '이름 → IP 주소 (A 레코드)' },
   { key: 'dhcp', label: 'DHCP', hint: '주소 자동 할당' },
   { key: 'http', label: 'HTTP', hint: '웹 페이지' },
   { key: 'ntp', label: 'NTP', hint: '시간 동기화' },
+  { key: 'syslog', label: 'SYSLOG', hint: '장비 로그 수집' },
 ];
 
 export function ServicesPanel({ device }: { device: DeviceView }) {
@@ -39,12 +40,72 @@ export function ServicesPanel({ device }: { device: DeviceView }) {
         {current === 'dhcp' && <DhcpSection services={services} save={save} ownIp={device.interfaces[0]?.ip ?? null} />}
         {current === 'http' && <HttpSection services={services} save={save} />}
         {current === 'ntp' && <NtpSection services={services} save={save} />}
+        {current === 'syslog' && <SyslogSection services={services} save={save} device={device} />}
       </div>
     </div>
   );
 }
 
 type SectionProps = { services: Services; save: (next: Services) => void };
+
+const SEVERITY_NAMES = ['emergencies', 'alerts', 'critical', 'errors', 'warnings', 'notifications', 'informational', 'debugging'];
+
+/** Messages devices sent with `logging host` (UDP 514), newest first. */
+function SyslogSection({ services, save, device }: SectionProps & { device: DeviceView }) {
+  const edit = useEditor((s) => s.edit);
+  const syslog = services.syslog;
+  const [filter, setFilter] = useState('');
+  const entries = syslog.entries
+    .filter((e) => !filter || e.message.toLowerCase().includes(filter.toLowerCase()) || e.host.includes(filter))
+    .slice()
+    .reverse();
+  return (
+    <>
+      <ServiceHeader
+        title="SYSLOG"
+        hint="라우터·스위치·방화벽에 logging host 이 서버주소 를 설정하면 로그 메시지가 UDP 514로 와요. 시각은 장비의 시계(ntp server를 쓰면 실제 시각)예요."
+        enabled={syslog.enabled}
+        onToggle={(enabled) => save({ ...services, syslog: { ...syslog, enabled } })}
+      />
+      <div className="form-actions">
+        <input className="mono" placeholder="검색 (메시지 또는 장비 IP)" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <span className="muted">{syslog.entries.length}개 (최근 200개까지 보관)</span>
+        <button className="btn" disabled={syslog.entries.length === 0} onClick={() => edit({ type: 'clear_syslog', device: device.id })}>
+          모두 지우기
+        </button>
+      </div>
+      <table className="list-table syslog-table">
+          <thead>
+            <tr>
+              <th>받은 시각</th>
+              <th>장비</th>
+              <th>심각도</th>
+              <th>메시지</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.map((e, i) => (
+              <tr key={`${e.time_ms}-${i}`}>
+                <td className="mono">{new Date(e.time_ms).toLocaleString('ko-KR', { hour12: false })}</td>
+                <td className="mono">{e.host}</td>
+                <td className={`sev-${e.severity}`}>
+                  {e.severity} {SEVERITY_NAMES[e.severity] ?? ''}
+                </td>
+                <td className="mono">{e.message}</td>
+              </tr>
+            ))}
+            {entries.length === 0 && (
+              <tr>
+                <td colSpan={4} className="muted">
+                  아직 받은 메시지가 없어요.
+                </td>
+              </tr>
+            )}
+          </tbody>
+      </table>
+    </>
+  );
+}
 
 function ServiceHeader({ title, hint, enabled, onToggle }: { title: string; hint: string; enabled: boolean; onToggle: (on: boolean) => void }) {
   return (

@@ -40,6 +40,18 @@ pub struct DeviceView {
     pub dns_server: Option<String>,
     /// Servers: the Services tab (DNS, DHCP, HTTP, AAA).
     pub services: Option<crate::services::Services>,
+    /// Console port (`Console` / `RS 232`) for the console cable.
+    pub console_port: Option<ConsolePortView>,
+    /// PCs: the device their console cable leads to (Terminal app).
+    pub terminal_target: Option<DeviceId>,
+}
+
+#[derive(Serialize)]
+pub struct ConsolePortView {
+    /// Endpoint index to connect a cable to ([`crate::topology::CONSOLE_PORT`]).
+    pub index: usize,
+    pub name: String,
+    pub link: Option<LinkId>,
 }
 
 #[derive(Serialize)]
@@ -136,6 +148,15 @@ impl Topology {
                     Node::Switch(s) => s.l3.as_ref().map(|e| svi_views(e)).unwrap_or_default(),
                     _ => Vec::new(),
                 },
+                console_port: d.console.as_ref().map(|c| ConsolePortView {
+                    index: crate::topology::CONSOLE_PORT,
+                    name: c.name.clone(),
+                    link: c.link,
+                }),
+                terminal_target: match &d.node {
+                    Node::Pc(_) => self.terminal_target(d.id),
+                    _ => None,
+                },
                 dhcp_status: match &d.node {
                     Node::Pc(pc) if pc.dhcp => pc.dhcp_status().map(str::to_string),
                     _ => None,
@@ -202,7 +223,9 @@ impl Topology {
                     }
                 };
                 let (a, b) = (end(l.a), end(l.b));
-                LinkView { id: l.id, cable: l.cable, up: a.up && b.up, a, b }
+                // A console cable is always "up": it carries no frames.
+                let up = l.cable == CableType::Console || (a.up && b.up);
+                LinkView { id: l.id, cable: l.cable, up, a, b }
             })
             .collect();
 

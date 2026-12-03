@@ -29,7 +29,7 @@ const POLL_SYNCED_MS: u64 = 16000;
 const MISSED_LIMIT: u32 = 3;
 const ARP_RETRY_MS: u64 = 1000;
 /// 00:00:00 UTC, 1 March 1993: where an IOS clock starts.
-const IOS_EPOCH_MS: u64 = 730_944_000_000;
+pub const IOS_EPOCH_MS: u64 = 730_944_000_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NtpConfig {
@@ -272,6 +272,18 @@ pub fn format_ios(ms: u64, zone: &str) -> String {
         p.day,
         p.year
     )
+}
+
+/// Log timestamp: `Dec  3 09:00:01.234` (IOS, `msec`) or
+/// `Dec 03 2026 09:00:01` (firewall).
+pub fn format_log_stamp(ms: u64, ios: bool) -> String {
+    let p = parts(ms);
+    let month = MONTHS[p.month as usize - 1];
+    if ios {
+        format!("{month} {:>2} {:02}:{:02}:{:02}.{:03}", p.day, p.hour, p.minute, p.second, p.millis)
+    } else {
+        format!("{month} {:02} {} {:02}:{:02}:{:02}", p.day, p.year, p.hour, p.minute, p.second)
+    }
 }
 
 /// `2026-12-03 00:00:01 UTC`, for packet details.

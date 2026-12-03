@@ -143,7 +143,7 @@ fn flow(pkt: &Ipv4Packet) -> Option<(NatProto, u16, u16)> {
     }
 }
 
-fn rewrite_src(pkt: &mut Ipv4Packet, ip: Ipv4Addr, port: u16) {
+pub(crate) fn rewrite_src(pkt: &mut Ipv4Packet, ip: Ipv4Addr, port: u16) {
     pkt.src = ip;
     match &mut pkt.payload {
         IpPayload::Icmp(m) => m.id = port,
@@ -153,7 +153,7 @@ fn rewrite_src(pkt: &mut Ipv4Packet, ip: Ipv4Addr, port: u16) {
     }
 }
 
-fn rewrite_dst(pkt: &mut Ipv4Packet, ip: Ipv4Addr, port: u16) {
+pub(crate) fn rewrite_dst(pkt: &mut Ipv4Packet, ip: Ipv4Addr, port: u16) {
     pkt.dst = ip;
     match &mut pkt.payload {
         IpPayload::Icmp(m) => m.id = port,

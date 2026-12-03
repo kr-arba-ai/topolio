@@ -677,7 +677,7 @@ mod tests {
             src: Ipv4Addr::from(src),
             dst: Ipv4Addr::from(dst),
             ttl: 64,
-            payload: IpPayload::Tcp(TcpSegment { src_port: 40000, dst_port: dport, seq: 0, ack: 0, flags, http: None }),
+            payload: IpPayload::Tcp(TcpSegment { src_port: 40000, dst_port: dport, seq: 0, ack: 0, flags, http: None, app: None }),
         }
     }
 

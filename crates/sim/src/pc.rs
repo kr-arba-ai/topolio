@@ -11,8 +11,12 @@
 //! time out.
 
 mod apps;
+mod remote;
+mod snmp;
 
 pub use apps::{BrowserJob, BrowserPage, LookupJob};
+pub use remote::{RemoteSession, RemoteStage};
+pub use snmp::{SnmpOp, SnmpRequest, SnmpResult, SnmpRow};
 
 use crate::addr::{self, MacAddr};
 use crate::device::{remember, Action, ConsoleOutcome, Timer};
@@ -124,6 +128,13 @@ pub struct PcRuntime {
     /// Source ports and DNS ids handed out so far.
     next_port: u16,
     next_dns_id: u16,
+    /// Telnet or SSH session of the command prompt.
+    pub remote: Option<RemoteSession>,
+    remote_generation: u64,
+    /// MIB browser request in progress.
+    pub snmp: Option<snmp::SnmpJob>,
+    snmp_generation: u64,
+    snmp_request_id: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -249,7 +260,13 @@ impl Pc {
     }
 
     pub fn prompt(&self) -> String {
-        PROMPT.to_string()
+        self.remote_prompt().unwrap_or_else(|| PROMPT.to_string())
+    }
+
+    /// A command runs (ping, tracert) or a remote device has not answered
+    /// yet: the console ignores input meanwhile.
+    pub fn is_busy(&self) -> bool {
+        self.rt.job.is_some() || self.rt.remote.as_ref().is_some_and(|s| s.waiting)
     }
 
     // ----- command prompt ------------------------------------------------
@@ -257,6 +274,10 @@ impl Pc {
     pub fn console_input(&mut self, line: &str, now: u64) -> ConsoleOutcome {
         let mut actions = Vec::new();
         if self.rt.job.is_some() {
+            return ConsoleOutcome { actions, refill: None };
+        }
+        if self.rt.remote.is_some() {
+            self.remote_input(line, &mut actions);
             return ConsoleOutcome { actions, refill: None };
         }
         actions.push(Action::Console(format!("{PROMPT}{line}\n")));
@@ -270,6 +291,8 @@ impl Pc {
                 "ipconfig" => self.ipconfig_command(args, &mut actions),
                 "arp" => self.arp_command(args, &mut actions),
                 "nslookup" => self.nslookup_command(args, &mut actions),
+                "telnet" => self.telnet_command(args, &mut actions),
+                "ssh" => self.ssh_command(args, &mut actions),
                 "cls" => actions.push(Action::ClearConsole),
                 "help" | "?" => actions.push(Action::Console(HELP.into())),
                 _ => actions.push(Action::Console("Invalid Command.\n\n".into())),
@@ -439,6 +462,10 @@ impl Pc {
     /// Ctrl+C stops a running ping or tracert.
     pub fn interrupt(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
+        if self.rt.job.is_none() && self.rt.remote.is_some() {
+            self.remote_interrupt(&mut actions);
+            return actions;
+        }
         match self.rt.job.take() {
             Some(Job::Ping(job)) => {
                 // The echo still in flight counts as lost, as on Windows.
@@ -463,6 +490,8 @@ impl Pc {
                 self.dhcp_retry(&mut actions)
             }
             Timer::BrowserStep { generation } => self.browser_step(generation, &mut actions),
+            Timer::RemoteStep { generation } => self.remote_step(generation, &mut actions),
+            Timer::SnmpStep { generation } => self.snmp_step(generation, &mut actions),
             _ => {}
         }
         actions
@@ -935,6 +964,8 @@ const HELP: &str = "\nAvailable Commands:\n\
   help       Display the list of available commands\n\
   ipconfig   Display or set the IP configuration (/all, /renew, /release)\n\
   nslookup   Look up a name on the DNS server (nslookup NAME [SERVER])\n\
+  ssh        Open an SSH session (ssh -l USERNAME IP-ADDRESS)\n\
+  telnet     Open a Telnet session (telnet IP-ADDRESS)\n\
   ping       Send echo messages (to an address or a name)\n\
   tracert    Trace route to destination\n\n\
 Press Ctrl+C to stop a running ping or tracert.\n\n";

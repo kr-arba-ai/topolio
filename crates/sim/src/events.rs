@@ -35,6 +35,14 @@ pub enum PacketKind {
     Esp,
     /// IKE / ISAKMP key exchange that builds IPsec VPNs (UDP 500).
     Isakmp,
+    /// Remote terminal in clear text (TCP 23).
+    Telnet,
+    /// Encrypted remote terminal (TCP 22).
+    Ssh,
+    /// Network management queries (UDP 161).
+    Snmp,
+    /// Log messages sent to a syslog server (UDP 514).
+    Syslog,
     /// A packet the zone-based firewall dropped.
     Firewall,
     /// A packet a device threw away on purpose: denied by an access list
@@ -84,8 +92,11 @@ pub enum SimEvent {
     /// The console was cleared (`cls`).
     ConsoleClear { device: DeviceId },
     /// The console prompt changed or the console became (un)busy.
-    ConsoleState { device: DeviceId, prompt: String, busy: bool },
+    /// `hidden`: the next line is a password (not shown while typed).
+    ConsoleState { device: DeviceId, prompt: String, busy: bool, hidden: bool },
     Packet(PacketEvent),
     /// A PC's web browser finished loading (or failed to load) a page.
     Browser { device: DeviceId, page: crate::pc::BrowserPage },
+    /// A PC's MIB browser got an SNMP answer.
+    Snmp { device: DeviceId, result: crate::pc::SnmpResult },
 }

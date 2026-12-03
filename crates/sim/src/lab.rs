@@ -4,10 +4,14 @@ use crate::device::DeviceKind;
 use crate::topology::{CableChoice, Endpoint, Topology};
 use crate::DeviceId;
 
+mod firewall;
+mod mgmt;
 mod routing;
 mod security;
 mod servers;
 mod vpn;
+pub use firewall::asa_firewall_lab;
+pub use mgmt::{remote_access_lab, snmp_syslog_lab};
 pub use routing::{nat_pat_lab, nat_pool_lab, ospf_lab, ospf_multiarea_lab, rip_lab};
 pub use security::{acl_named_lab, acl_numbered_lab, port_security_lab};
 pub use servers::{server_all_lab, server_dhcp_lab, server_dns_lab, server_ntp_lab, server_web_lab};

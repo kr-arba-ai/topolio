@@ -3,8 +3,10 @@
 
 export type DeviceId = number;
 export type LinkId = number;
-export type DeviceKind = 'router' | 'l3_switch' | 'switch' | 'pc' | 'server';
-export type CableType = 'straight' | 'crossover';
+export type DeviceKind = 'router' | 'firewall' | 'l3_switch' | 'switch' | 'pc' | 'server';
+export type CableType = 'straight' | 'crossover' | 'console';
+/** Endpoint index of a device's console port (crates/sim CONSOLE_PORT). */
+export const CONSOLE_PORT = 1000;
 export type CableChoice = 'auto' | CableType;
 /** Protocol family of a packet. New kinds appear automatically in the filter. */
 export type PacketKind = 'ARP' | 'ICMP' | 'DHCP' | 'STP' | (string & {});
@@ -71,6 +73,10 @@ export interface DeviceView {
   dns_server: string | null;
   /** Servers: the Services tab. */
   services: Services | null;
+  /** Console port (`Console` / `RS 232`) for the console cable. */
+  console_port: { index: number; name: string; link: LinkId | null } | null;
+  /** PCs: the device their console cable leads to (Terminal app). */
+  terminal_target: DeviceId | null;
 }
 
 // ----- server services (crates/sim/src/services.rs) -----
@@ -106,6 +112,37 @@ export interface Services {
   http: { enabled: boolean; pages: WebPage[] };
   /** Server clock = host clock + offset_ms. */
   ntp: { enabled: boolean; offset_ms: number };
+  /** Messages from devices' `logging host` (UDP 514). */
+  syslog: { enabled: boolean; entries: SyslogEntry[] };
+}
+
+export interface SyslogEntry {
+  /** Server clock when received, ms since 1970 UTC. */
+  time_ms: number;
+  host: string;
+  /** 0 (emergencies) .. 7 (debugging). */
+  severity: number;
+  message: string;
+}
+
+// ----- MIB browser (crates/sim/src/pc/snmp.rs) -----
+
+export type SnmpOp = 'get' | 'get_next' | 'get_bulk' | 'walk' | 'set';
+
+export interface SnmpRequest {
+  target: string;
+  community: string;
+  op: SnmpOp;
+  oid: string;
+  value?: string | null;
+}
+
+export interface SnmpResult {
+  target: string;
+  op: SnmpOp;
+  oid: string;
+  rows: { oid: string; name: string; value: string }[];
+  error: string | null;
 }
 
 /** What a web browser shows: a page or an error. */
@@ -190,11 +227,12 @@ export type ServerMsg =
   | { type: 'snapshot'; topology: TopologyView; can_undo: boolean; can_redo: boolean }
   | { type: 'console'; device: DeviceId; text: string }
   | { type: 'console_clear'; device: DeviceId }
-  | { type: 'console_state'; device: DeviceId; prompt: string; busy: boolean }
-  | { type: 'console_snapshot'; device: DeviceId; text: string; prompt: string; busy: boolean; history: string[] }
+  | { type: 'console_state'; device: DeviceId; prompt: string; busy: boolean; hidden: boolean }
+  | { type: 'console_snapshot'; device: DeviceId; text: string; prompt: string; busy: boolean; hidden: boolean; history: string[] }
   | { type: 'completion'; device: DeviceId; line: string }
   | ({ type: 'packet' } & PacketEvent)
   | { type: 'browser'; device: DeviceId; page: BrowserPage }
+  | { type: 'snmp'; device: DeviceId; result: SnmpResult }
   | { type: 'saved' }
   | { type: 'error'; message: string };
 
@@ -225,6 +263,8 @@ export type ClientMsg =
   | { type: 'set_services'; device: DeviceId; services: Services }
   | { type: 'browse'; device: DeviceId; url: string }
   | { type: 'use_pc_dhcp'; device: DeviceId }
+  | { type: 'snmp'; device: DeviceId; request: SnmpRequest }
+  | { type: 'clear_syslog'; device: DeviceId }
   | { type: 'undo' }
   | { type: 'redo' }
   | { type: 'save' };

@@ -7,12 +7,31 @@ import { useSettings } from '../store/settings';
 
 /** At 1× a packet takes this many times the server's duration_ms to cross a cable. */
 const BASE_SLOWDOWN = 2;
+/** Playback never falls further behind the simulation than this (ms on screen). */
+const MAX_LAG_MS = 4000;
+
+/** Screen ms per simulated ms at the current speed setting. */
+function animScale(): number {
+  return BASE_SLOWDOWN / (useSettings.getState().animSpeed || 1);
+}
 
 interface Flight {
   event: PacketEvent;
+  /** Screen time the flight starts; may be in the future (waiting its turn). */
   startedAt: number;
-  /** On-screen travel time: duration_ms × BASE_SLOWDOWN ÷ the speed setting. */
+  /** On-screen travel time: duration_ms × animScale(). */
   duration: number;
+}
+
+/**
+ * Maps simulation time to screen time: sim time `sim` is shown at screen
+ * time `real`, and later sim times are stretched by `scale`. Every packet
+ * goes through it, so hops keep their order and spacing at any speed.
+ */
+interface Timeline {
+  real: number;
+  sim: number;
+  scale: number;
 }
 
 /**
@@ -24,6 +43,9 @@ export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, P
   const [flights, setFlights] = useState<Flight[]>([]);
   const [now, setNow] = useState(() => performance.now());
   const frame = useRef<number | undefined>(undefined);
+  const timeline = useRef<Timeline | null>(null);
+  /** Screen time when the last scheduled flight ends. */
+  const playedUntil = useRef(0);
 
   // Start a flight for each new packet that passes the filter.
   useEffect(
@@ -33,10 +55,27 @@ export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, P
         const lastSeen = prev.events.at(-1)?.id ?? 0;
         const fresh = state.events.filter((e) => e.id > lastSeen && !state.hiddenKinds.includes(e.kind));
         if (fresh.length === 0) return;
-        const t = performance.now();
-        const speed = useSettings.getState().animSpeed || 1;
-        const scale = BASE_SLOWDOWN / speed;
-        setFlights((f) => [...f, ...fresh.map((event) => ({ event, startedAt: t, duration: event.duration_ms * scale }))]);
+        const now = performance.now();
+        const scale = animScale();
+        let tl = timeline.current;
+        // Nothing playing or the speed changed: start a new timeline here.
+        if (!tl || tl.scale !== scale || playedUntil.current <= now) {
+          tl = { real: now, sim: fresh[0].time_ms, scale };
+        }
+        const added = fresh.map((event) => {
+          let startedAt = tl!.real + (event.time_ms - tl!.sim) * scale;
+          // Too far behind (busy network, slow speed): skip ahead to now.
+          if (startedAt - now > MAX_LAG_MS) {
+            tl = { real: now, sim: event.time_ms, scale };
+            startedAt = now;
+          }
+          startedAt = Math.max(startedAt, now);
+          const duration = event.duration_ms * scale;
+          playedUntil.current = Math.max(playedUntil.current, startedAt + duration);
+          return { event, startedAt, duration };
+        });
+        timeline.current = tl;
+        setFlights((f) => [...f, ...added]);
       }),
     [],
   );
@@ -44,7 +83,11 @@ export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, P
   // Clear flights when animation is switched off.
   const animate = useSettings((s) => s.animate);
   useEffect(() => {
-    if (!animate) setFlights([]);
+    if (!animate) {
+      setFlights([]);
+      timeline.current = null;
+      playedUntil.current = 0;
+    }
   }, [animate]);
 
   // Drive the animation while anything is in flight.
@@ -66,7 +109,7 @@ export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, P
         const link = links?.find((l) => l.id === event.link);
         const pa = link && positions.get(link.a.device);
         const pb = link && positions.get(link.b.device);
-        if (!link || !pa || !pb) return null;
+        if (now < startedAt || !link || !pa || !pb) return null;
         // Follow the cable as drawn (parallel cables are shifted sideways).
         const [a, b] = shiftPair(pa, pb, offsets.get(link.id) ?? 0);
         const [from, to] = event.from_device === link.a.device ? [a, b] : [b, a];

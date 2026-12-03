@@ -5,10 +5,13 @@ import { kindColor } from '../lib/packets';
 import { useEditor } from '../store/editor';
 import { useSettings } from '../store/settings';
 
+/** At 1× a packet takes this many times the server's duration_ms to cross a cable. */
+const BASE_SLOWDOWN = 2;
+
 interface Flight {
   event: PacketEvent;
   startedAt: number;
-  /** On-screen travel time: the server's duration divided by the speed setting. */
+  /** On-screen travel time: duration_ms × BASE_SLOWDOWN ÷ the speed setting. */
   duration: number;
 }
 
@@ -32,7 +35,8 @@ export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, P
         if (fresh.length === 0) return;
         const t = performance.now();
         const speed = useSettings.getState().animSpeed || 1;
-        setFlights((f) => [...f, ...fresh.map((event) => ({ event, startedAt: t, duration: event.duration_ms / speed }))]);
+        const scale = BASE_SLOWDOWN / speed;
+        setFlights((f) => [...f, ...fresh.map((event) => ({ event, startedAt: t, duration: event.duration_ms * scale }))]);
       }),
     [],
   );

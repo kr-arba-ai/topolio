@@ -30,10 +30,21 @@ if ($addr -match ':(\d+)$') { $port = [int]$Matches[1] }
 if ($Build) {
     Write-Host 'Building (cargo build --release)...'
     Push-Location $root
+    # cargo prints its progress on stderr. With 'Stop', Windows PowerShell 5.1
+    # turns those lines into errors (e.g. when the output is redirected) and
+    # aborts the build; only the exit code says whether it failed.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
-        cargo build --release
+        cargo build --release 2>&1 | ForEach-Object {
+            # stderr lines arrive as ErrorRecords; print their plain text.
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Host "$($_.TargetObject)" } else { Write-Host "$_" }
+        }
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
-    } finally { Pop-Location }
+    } finally {
+        $ErrorActionPreference = $previous
+        Pop-Location
+    }
 }
 
 if (-not (Test-Path $exe)) { throw "$exe not found; run with -Build" }

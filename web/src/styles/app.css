@@ -619,6 +619,30 @@ body.resizing-columns {
   border-bottom: 1px solid var(--line);
 }
 
+.anim-speed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.anim-speed input[type='range'] {
+  flex: 1;
+  min-width: 80px;
+  accent-color: var(--accent);
+}
+
+.anim-speed input[type='range']:disabled {
+  opacity: 0.4;
+}
+
+.anim-speed .value {
+  width: 36px;
+  text-align: right;
+}
+
 .chip {
   --kind: var(--accent);
   display: inline-flex;

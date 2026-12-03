@@ -14,6 +14,8 @@ export interface Settings {
   capture: boolean;
   /** Packets travelling along cables (needs capture). */
   animate: boolean;
+  /** Playback speed of the packet animation (1 = as the server times it). */
+  animSpeed: number;
   /** Show each device's resize handle (bottom-right corner). */
   showResizeHandles: boolean;
   /** Width of the packet event panel in px, set by dragging its left edge. */
@@ -22,6 +24,9 @@ export interface Settings {
 
 export const GRID_SIZES = [16, 24, 32, 48];
 
+/** Steps of the packet animation speed slider. */
+export const ANIM_SPEEDS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
+
 const DEFAULTS: Settings = {
   snapToGrid: true,
   showGrid: false,
@@ -29,6 +34,7 @@ const DEFAULTS: Settings = {
   showPortLabels: true,
   capture: false,
   animate: true,
+  animSpeed: 1,
   showResizeHandles: false,
   eventsWidth: 440,
 };
@@ -56,8 +62,8 @@ interface SettingsState extends Settings {
 
 export const useSettings = create<SettingsState>()((set, get) => {
   const persist = () => {
-    const { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, showResizeHandles, eventsWidth } = get();
-    const saved: Settings = { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, showResizeHandles, eventsWidth };
+    const { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, animSpeed, showResizeHandles, eventsWidth } = get();
+    const saved: Settings = { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, animSpeed, showResizeHandles, eventsWidth };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
     } catch {

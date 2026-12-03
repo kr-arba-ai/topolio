@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatTime, kindColor } from '../lib/packets';
 import { KNOWN_PACKET_KINDS, useEditor } from '../store/editor';
-import { EVENTS_MAX_WIDTH, EVENTS_MIN_WIDTH, useSettings } from '../store/settings';
+import { ANIM_SPEEDS, EVENTS_MAX_WIDTH, EVENTS_MIN_WIDTH, useSettings } from '../store/settings';
 import { Icon } from './Icon';
 
 /** Height of one row of the list in px (fixed in app.css). */
@@ -18,6 +18,9 @@ export function EventPanel() {
   const hiddenKinds = useEditor((s) => s.hiddenKinds);
   const capture = useSettings((s) => s.capture);
   const width = useSettings((s) => s.eventsWidth);
+  const animate = useSettings((s) => s.animate);
+  const animSpeed = useSettings((s) => s.animSpeed);
+  const speedStep = nearestStep(animSpeed);
   const startResize = useWidthDrag();
   const selectedId = useEditor((s) => s.selectedEventId);
   const topology = useEditor((s) => s.topology);
@@ -86,6 +89,22 @@ export function EventPanel() {
             {k}
           </button>
         ))}
+      </div>
+
+      <div className="anim-speed" title={animate ? '패킷 애니메이션 속도' : '설정에서 패킷 애니메이션이 꺼져 있어요'}>
+        <Icon name="speed" size={18} />
+        <span>애니메이션 속도</span>
+        <input
+          type="range"
+          min={0}
+          max={ANIM_SPEEDS.length - 1}
+          step={1}
+          value={speedStep}
+          disabled={!animate}
+          onChange={(e) => useSettings.getState().update({ animSpeed: ANIM_SPEEDS[Number(e.target.value)] })}
+          onDoubleClick={() => useSettings.getState().update({ animSpeed: 1 })}
+        />
+        <span className="value mono">{ANIM_SPEEDS[speedStep]}×</span>
       </div>
 
       <div
@@ -167,6 +186,15 @@ export function EventPanel() {
       )}
     </aside>
   );
+}
+
+/** Index of the slider step closest to a saved speed. */
+function nearestStep(speed: number): number {
+  let best = 0;
+  ANIM_SPEEDS.forEach((s, i) => {
+    if (Math.abs(s - speed) < Math.abs(ANIM_SPEEDS[best] - speed)) best = i;
+  });
+  return best;
 }
 
 /**

@@ -8,6 +8,8 @@ import { useSettings } from '../store/settings';
 interface Flight {
   event: PacketEvent;
   startedAt: number;
+  /** On-screen travel time: the server's duration divided by the speed setting. */
+  duration: number;
 }
 
 /**
@@ -29,7 +31,8 @@ export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, P
         const fresh = state.events.filter((e) => e.id > lastSeen && !state.hiddenKinds.includes(e.kind));
         if (fresh.length === 0) return;
         const t = performance.now();
-        setFlights((f) => [...f, ...fresh.map((event) => ({ event, startedAt: t }))]);
+        const speed = useSettings.getState().animSpeed || 1;
+        setFlights((f) => [...f, ...fresh.map((event) => ({ event, startedAt: t, duration: event.duration_ms / speed }))]);
       }),
     [],
   );
@@ -46,7 +49,7 @@ export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, P
     const step = () => {
       const t = performance.now();
       setNow(t);
-      setFlights((f) => f.filter((x) => t - x.startedAt < x.event.duration_ms));
+      setFlights((f) => f.filter((x) => t - x.startedAt < x.duration));
       frame.current = requestAnimationFrame(step);
     };
     frame.current = requestAnimationFrame(step);
@@ -55,7 +58,7 @@ export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, P
 
   return (
     <g pointerEvents="none">
-      {flights.map(({ event, startedAt }) => {
+      {flights.map(({ event, startedAt, duration }) => {
         const link = links?.find((l) => l.id === event.link);
         const pa = link && positions.get(link.a.device);
         const pb = link && positions.get(link.b.device);
@@ -63,7 +66,7 @@ export function PacketLayer({ positions, offsets }: { positions: Map<DeviceId, P
         // Follow the cable as drawn (parallel cables are shifted sideways).
         const [a, b] = shiftPair(pa, pb, offsets.get(link.id) ?? 0);
         const [from, to] = event.from_device === link.a.device ? [a, b] : [b, a];
-        const t = Math.min(1, Math.max(0, (now - startedAt) / event.duration_ms));
+        const t = Math.min(1, Math.max(0, (now - startedAt) / duration));
         // A dropped packet (access list, port security, firewall) does not
         // travel: a red cross appears at the device that threw it away.
         if (event.kind === 'DROP' || event.kind === 'FIREWALL') {

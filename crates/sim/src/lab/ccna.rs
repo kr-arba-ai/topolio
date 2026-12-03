@@ -168,4 +168,42 @@ mod tests {
         let out = console(&mut t, sw4, "show etherchannel summary", 10);
         assert!(out.contains("Po34(SU)"), "{out}");
     }
+
+    #[test]
+    fn show_interfaces_trunk_lists_up_trunks_and_bundles() {
+        let mut t = ccna_trunk_lacp_lab();
+        conf(&mut t, "SW-1", &["interface fa0/1", "switchport trunk allowed vlan 5,6", "interface fa0/2", "switchport trunk native vlan 77"]);
+        // A trunk without a cable is not listed, like on IOS.
+        conf(&mut t, "SW-1", &["interface fa0/10", "switchport mode trunk"]);
+        conf(&mut t, "SW-3", &["interface range fa0/1 - 2", "channel-group 34 mode active"]);
+        conf(&mut t, "SW-4", &["interface range fa0/1 - 2", "channel-group 34 mode passive"]);
+        run_for(&mut t, 40_000);
+
+        let sw1 = id(&t, "SW-1");
+        let out = console(&mut t, sw1, "sh int trunk", 10);
+        assert!(out.contains("Fa0/1       on           802.1q         trunking      1\n"), "{out}");
+        assert!(out.contains("Fa0/2       on           802.1q         trunking      77\n"), "{out}");
+        assert!(!out.contains("Fa0/10"), "{out}");
+        // Allowed: 5-6 on Fa0/1, everything on Fa0/2; VLANs 1, 5, 6 and 77 exist.
+        assert!(out.contains("Vlans allowed on trunk\nFa0/1       5-6\nFa0/2       1-4094\n"), "{out}");
+        assert!(out.contains("management domain\nFa0/1       5-6\nFa0/2       1,5-6,77\n"), "{out}");
+
+        // The bundle shows up once, as Po34, not as its member ports.
+        let sw3 = id(&t, "SW-3");
+        let out = console(&mut t, sw3, "show interface trunk", 10);
+        assert!(out.contains("Po34        on           802.1q         trunking"), "{out}");
+        assert!(!out.contains("\nFa0/1 ") && !out.contains("\nFa0/2 "), "{out}");
+
+        // The topology has a loop, so spanning tree blocks some trunk in
+        // some VLAN: that trunk is missing VLANs in the last table.
+        let forwarding: Vec<String> = ["SW-1", "SW-2", "SW-3", "SW-4"]
+            .iter()
+            .map(|n| {
+                let d = id(&t, n);
+                let out = console(&mut t, d, "show interfaces trunk", 10);
+                out.split("not pruned\n").nth(1).unwrap_or("").to_string()
+            })
+            .collect();
+        assert!(forwarding.iter().any(|f| f.contains("none")), "{forwarding:?}");
+    }
 }

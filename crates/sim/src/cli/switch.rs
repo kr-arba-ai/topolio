@@ -737,46 +737,50 @@ impl Switch {
         out
     }
 
+    /// `show interfaces trunk`. Like IOS it lists only trunks that are up
+    /// (a trunk port without a cable is left out) and a bundle once, as its
+    /// port channel.
     fn show_interfaces_trunk(&self) -> String {
-        // A bundle is listed once, as its port channel.
         let trunks: Vec<usize> = (0..self.interfaces.len())
-            .filter(|&p| !self.switchports[p].routed && self.switchports[p].mode == PortMode::Trunk && self.logical(p) == p)
+            .filter(|&p| {
+                let sp = &self.switchports[p];
+                !sp.routed && sp.mode == PortMode::Trunk && self.logical(p) == p && self.interfaces[p].oper_up
+            })
             .collect();
         if trunks.is_empty() {
             return String::new();
         }
         let mut out = String::from("Port        Mode         Encapsulation  Status        Native vlan\n");
         for &p in &trunks {
-            let status = if self.interfaces[p].oper_up { "trunking" } else { "not-trunking" };
             let _ = writeln!(
                 out,
                 "{:<12}{:<13}{:<15}{:<14}{}",
                 self.logical_name(p),
                 "on",
                 "802.1q",
-                status,
+                "trunking",
                 self.switchports[p].native_vlan
             );
         }
-        out.push_str("\nPort        Vlans allowed on trunk\n");
-        for &p in &trunks {
-            let allowed = self.switchports[p].allowed_vlans.as_ref().map_or("1-4094".to_string(), |l| vlan_ranges(l, true));
-            let _ = writeln!(out, "{:<12}{allowed}", self.logical_name(p));
-        }
-        out.push_str("\nPort        Vlans allowed and active in management domain\n");
-        for &p in &trunks {
-            let active: Vec<String> =
-                self.vlans.keys().filter(|&&v| self.switchports[p].permits(v)).map(u16::to_string).collect();
-            let active = if active.is_empty() { "none".into() } else { active.join(",") };
-            let _ = writeln!(out, "{:<12}{active}", self.logical_name(p));
-        }
-        out.push_str("\nPort        Vlans in spanning tree forwarding state and not pruned\n");
-        for &p in &trunks {
-            let open: Vec<String> =
-                self.vlans.keys().filter(|&&v| self.port_forwards(p, v)).map(u16::to_string).collect();
-            let forwarding = if open.is_empty() { "none".into() } else { open.join(",") };
-            let _ = writeln!(out, "{:<12}{forwarding}", self.logical_name(p));
-        }
+        // The last three tables: allowed, allowed and existing, allowed and
+        // existing and forwarding in spanning tree.
+        let table = |out: &mut String, title: &str, vlans: &dyn Fn(usize) -> String| {
+            let _ = write!(out, "\nPort        {title}\n");
+            for &p in &trunks {
+                let _ = writeln!(out, "{:<12}{}", self.logical_name(p), vlans(p));
+            }
+        };
+        table(&mut out, "Vlans allowed on trunk", &|p| {
+            self.switchports[p].allowed_vlans.as_ref().map_or("1-4094".to_string(), |l| vlan_ranges(l, true))
+        });
+        table(&mut out, "Vlans allowed and active in management domain", &|p| {
+            let active: BTreeSet<u16> = self.vlans.keys().copied().filter(|&v| self.switchports[p].permits(v)).collect();
+            vlan_ranges(&active, true)
+        });
+        table(&mut out, "Vlans in spanning tree forwarding state and not pruned", &|p| {
+            let open: BTreeSet<u16> = self.vlans.keys().copied().filter(|&v| self.port_forwards(p, v)).collect();
+            vlan_ranges(&open, true)
+        });
         out
     }
 

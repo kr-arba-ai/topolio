@@ -6,6 +6,7 @@ import { linkOffsets } from '../lib/links';
 import { groupSelection, selectedDevices, selectedNotes, useEditor } from '../store/editor';
 import { snap, useSettings } from '../store/settings';
 import { Icon } from './Icon';
+import { DeviceIcon } from './icons/DeviceIcon';
 import { InterfaceMenu } from './InterfaceMenu';
 import { NoteLayer, newNoteSize } from './NoteLayer';
 import { PacketLayer } from './PacketLayer';
@@ -98,6 +99,7 @@ export function Canvas() {
   const snapToGrid = useSettings((s) => s.snapToGrid);
   const gridSize = useSettings((s) => s.gridSize);
   const showGrid = useSettings((s) => s.showGrid);
+  const iconSet = useSettings((s) => s.deviceIconSet);
   const updateSettings = useSettings((s) => s.update);
 
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -492,6 +494,9 @@ export function Canvas() {
               const selected = selectedIds.includes(d.id);
               const size = sizeOf(d);
               const half = size / 2;
+              // Topolio 3D icons are drawn on their own 80px tile grid, so they take the whole tile.
+              const solid = iconSet === 'topolio3d';
+              const iconSize = solid ? size : Math.round(size * 0.62);
               return (
                 <g
                   key={d.id}
@@ -505,10 +510,8 @@ export function Canvas() {
                   }}
                 >
                   <title>{d.kind === 'pc' || d.kind === 'server' ? `${d.name} (${d.model})` : `${d.name} (${d.model})\nhostname: ${d.hostname}`}</title>
-                  <rect className="node-tile" x={-half} y={-half} width={size} height={size} rx={size * 0.22} />
-                  <text className="node-icon" x={0} y={1} style={{ fontSize: size * 0.62 }}>
-                    {DEVICE_INFO[d.kind].icon}
-                  </text>
+                  <rect className="node-tile" x={-half} y={-half} width={size} height={size} rx={size * (solid ? 0.275 : 0.22)} />
+                  <DeviceIcon kind={d.kind} size={iconSize} x={-iconSize / 2} y={-iconSize / 2} tile={false} className="node-icon" />
                   {renaming === d.id ? (
                     <NameEditor
                       initial={d.name}
@@ -582,7 +585,7 @@ export function Canvas() {
 
       {devices.length === 0 && (
         <div className="empty">
-          <Icon name="router" size={40} />
+          <DeviceIcon kind="router" size={48} tile={false} />
           <p>아래 팔레트에서 라우터, 스위치, PC를 끌어다 놓거나, 클릭한 뒤 캔버스를 클릭하세요.</p>
         </div>
       )}

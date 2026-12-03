@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ICON_SETS } from './icons/DeviceIcon';
 import { GRID_SIZES, useSettings } from '../store/settings';
 import { Icon } from './Icon';
 
@@ -48,6 +49,29 @@ function SettingsPanel() {
   return (
     <div className="settings-panel" role="dialog" aria-label="보기 설정">
       <h3>보기 설정</h3>
+
+      <div className="setting setting-stacked">
+        <div>
+          <span className="setting-label" id="icon-style-label">
+            장비 아이콘
+          </span>
+          <p className="setting-hint">캔버스·팔레트·장비 창에 함께 적용돼요.</p>
+        </div>
+        <div className="segmented" role="radiogroup" aria-labelledby="icon-style-label">
+          {ICON_SETS.map((o) => (
+            <button
+              key={o.id}
+              type="button"
+              role="radio"
+              aria-checked={s.deviceIconSet === o.id}
+              className={s.deviceIconSet === o.id ? 'on' : ''}
+              onClick={() => s.update({ deviceIconSet: o.id })}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       <ToggleRow
         id="show-grid"

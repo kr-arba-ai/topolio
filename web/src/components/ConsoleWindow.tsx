@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DeviceView, InterfaceView } from '../api/protocol';
-import { classfulMask, DEVICE_INFO, isHost } from '../lib/devices';
+import { classfulMask, isHost } from '../lib/devices';
 import { type ConsoleWindow as WindowState, rememberCommand, useEditor } from '../store/editor';
 import { Icon } from './Icon';
+import { DeviceIcon } from './icons/DeviceIcon';
 import { MibBrowser } from './MibBrowser';
 import { ServicesPanel } from './ServicesPanel';
 import { WebBrowser } from './WebBrowser';
@@ -80,7 +81,7 @@ function DeviceWindow({ win, device }: { win: WindowState; device: DeviceView })
   return (
     <div className={`window ${tab === 'services' || tab === 'browser' || tab === 'mib' ? 'wide' : ''}`} style={{ left: win.x, top: win.y, zIndex: win.z }} onMouseDown={() => focusConsole(win.device)}>
       <div className="window-title" onMouseDown={startDrag}>
-        <Icon name={DEVICE_INFO[device.kind].icon} size={18} />
+        <DeviceIcon kind={device.kind} size={22} tile={false} led={null} />
         <span>{device.name}</span>
         <small>{device.model}</small>
         <div className="spacer" />

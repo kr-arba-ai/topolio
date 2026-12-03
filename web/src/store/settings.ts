@@ -5,6 +5,11 @@ import { readStored } from '../lib/storage';
  * Per-viewer display preferences, kept in the browser. When accounts
  * arrive these can be synced to the user's profile on the server.
  */
+/** Which icon family draws the devices: Material Symbols (default) or Topolio 3D. */
+export type DeviceIconSet = 'material' | 'topolio3d';
+
+const DEVICE_ICON_SETS: readonly DeviceIconSet[] = ['material', 'topolio3d'];
+
 export interface Settings {
   snapToGrid: boolean;
   /** Draw the background grid dots. */
@@ -21,6 +26,8 @@ export interface Settings {
   showResizeHandles: boolean;
   /** Width of the packet event panel in px, set by dragging its left edge. */
   eventsWidth: number;
+  /** Icon set for devices on the canvas, the palette and device windows. */
+  deviceIconSet: DeviceIconSet;
 }
 
 export const GRID_SIZES = [16, 24, 32, 48];
@@ -38,6 +45,7 @@ const DEFAULTS: Settings = {
   animSpeed: 1,
   showResizeHandles: false,
   eventsWidth: 440,
+  deviceIconSet: 'material',
 };
 
 /** Limits for the event panel width. */
@@ -50,7 +58,11 @@ const STORAGE_KEY = 'topolio.settings.v2';
 function load(): Settings {
   try {
     const raw = readStored(STORAGE_KEY);
-    return raw ? { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Settings>) } : DEFAULTS;
+    if (!raw) return DEFAULTS;
+    const saved = { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Settings>) };
+    // An unknown or old value (e.g. a set that no longer exists) falls back to the default.
+    if (!DEVICE_ICON_SETS.includes(saved.deviceIconSet)) saved.deviceIconSet = DEFAULTS.deviceIconSet;
+    return saved;
   } catch {
     return DEFAULTS;
   }
@@ -63,8 +75,19 @@ interface SettingsState extends Settings {
 
 export const useSettings = create<SettingsState>()((set, get) => {
   const persist = () => {
-    const { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, animSpeed, showResizeHandles, eventsWidth } = get();
-    const saved: Settings = { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, animSpeed, showResizeHandles, eventsWidth };
+    const { snapToGrid, showGrid, gridSize, showPortLabels, capture, animate, animSpeed, showResizeHandles, eventsWidth, deviceIconSet } = get();
+    const saved: Settings = {
+      snapToGrid,
+      showGrid,
+      gridSize,
+      showPortLabels,
+      capture,
+      animate,
+      animSpeed,
+      showResizeHandles,
+      eventsWidth,
+      deviceIconSet,
+    };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
     } catch {

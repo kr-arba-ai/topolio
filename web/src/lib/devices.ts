@@ -4,7 +4,7 @@ import type { DeviceKind } from '../api/protocol';
 export const DEVICE_INFO: Record<DeviceKind, { icon: string; label: string; title: string }> = {
   router: { icon: 'router', label: '라우터', title: '라우터 NR-1000 (기가비트 이더넷 3포트)' },
   firewall: {
-    icon: 'security',
+    icon: 'shield',
     label: '방화벽',
     title: '방화벽 NF-5500 (기가비트 8포트, nameif·security-level·상태 추적·object NAT·ACL·DHCP)',
   },

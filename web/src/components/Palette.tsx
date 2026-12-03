@@ -3,6 +3,7 @@ import { DEVICE_INFO, DEVICE_KINDS } from '../lib/devices';
 import { useEditor } from '../store/editor';
 import { DEVICE_DRAG_TYPE } from './Canvas';
 import { Icon } from './Icon';
+import { DeviceIcon } from './icons/DeviceIcon';
 
 const CABLES: { cable: CableChoice; label: string; title: string }[] = [
   { cable: 'auto', label: '자동', title: '장치에 맞는 케이블을 자동으로 선택' },
@@ -33,7 +34,7 @@ export function Palette() {
                 onClick={() => setTool({ kind: 'place', device: kind })}
                 title={info.title}
               >
-                <Icon name={info.icon} size={30} />
+                <DeviceIcon kind={kind} size={36} tile={false} />
                 <span>{info.label}</span>
               </button>
             );
@@ -51,7 +52,7 @@ export function Palette() {
             onClick={() => setTool({ kind: 'note' })}
             title="캔버스에 글을 쓸 수 있는 텍스트 메모"
           >
-            <Icon name="sticky_note_2" size={30} />
+            <DeviceIcon kind="note" size={36} tile={false} />
             <span>텍스트</span>
           </button>
         </div>

@@ -160,9 +160,16 @@ function Terminal({ device, ios }: { device: number; ios: boolean }) {
   const busy = data?.busy ?? false;
   const hidden = data?.hidden ?? false;
 
-  useLayoutEffect(() => {
+  // Follow new output only while the view is at the bottom, so text the user
+  // scrolled up to (to copy it) stays put. Typing or Enter jumps back down.
+  const pinned = useRef(true);
+  const scrollToEnd = () => {
     const el = outRef.current;
     if (el) el.scrollTop = el.scrollHeight;
+    pinned.current = true;
+  };
+  useLayoutEffect(() => {
+    if (pinned.current) scrollToEnd();
   }, [data?.text, busy]);
 
   // After `?` help or Tab, the server hands back the line to continue.
@@ -178,8 +185,8 @@ function Terminal({ device, ios }: { device: number; ios: boolean }) {
     const out = outRef.current;
     const focusHere = out?.contains(document.activeElement) || document.activeElement === document.body;
     if (!focusHere) return;
-    if (busy) out?.focus();
-    else inputRef.current?.focus();
+    if (busy) out?.focus({ preventScroll: true });
+    else inputRef.current?.focus({ preventScroll: true });
   }, [busy]);
 
   const submit = (line: string) => {
@@ -199,6 +206,7 @@ function Terminal({ device, ios }: { device: number; ios: boolean }) {
       return;
     }
     if (busy || e.target !== inputRef.current) return;
+    if (['Enter', 'ArrowUp', 'ArrowDown', 'Tab', '?'].includes(e.key)) scrollToEnd();
     switch (e.key) {
       case 'Enter':
         e.preventDefault();
@@ -235,7 +243,15 @@ function Terminal({ device, ios }: { device: number; ios: boolean }) {
       ref={outRef}
       tabIndex={-1}
       onKeyDown={onKeyDown}
-      onClick={() => window.getSelection()?.isCollapsed && (busy ? outRef.current?.focus() : inputRef.current?.focus())}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+      }}
+      // Clicking only moves the keyboard focus; the view stays where it is.
+      onClick={() =>
+        window.getSelection()?.isCollapsed &&
+        (busy ? outRef.current : inputRef.current)?.focus({ preventScroll: true })
+      }
     >
       <pre>{data?.text ?? ''}</pre>
       <div className={`input-line ${busy ? 'busy' : ''}`}>
@@ -244,7 +260,10 @@ function Terminal({ device, ios }: { device: number; ios: boolean }) {
           ref={inputRef}
           className={hidden ? 'secret' : undefined}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            setInput(e.target.value);
+            scrollToEnd();
+          }}
           spellCheck={false}
           autoComplete="off"
           aria-label={ios ? 'CLI 입력' : '명령 입력'}

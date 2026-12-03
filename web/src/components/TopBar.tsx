@@ -5,6 +5,7 @@ import { useEditor } from '../store/editor';
 import { Icon } from './Icon';
 import { SettingsButton } from './SettingsPanel';
 import { UserMenu } from './SiteParts';
+import { TopolioBrand } from './topolio/TopolioBrand';
 
 const STATUS_LABEL = { connecting: '연결 중', open: '연결됨', closed: '연결 끊김' } as const;
 
@@ -19,10 +20,10 @@ export function TopBar() {
 
   return (
     <header className="topbar">
-      <Link to="/workspaces" className="brand" title="작업공간 목록">
-        <Icon name="hub" size={22} />
-        <span>Topolio</span>
-      </Link>
+      {/* Same brand as the main, login and workspace pages; links back to the workspace list. */}
+      <div className="topbar-brand">
+        <TopolioBrand to="/workspaces" />
+      </div>
       <nav className="crumbs">
         <Link to="/workspaces" className="crumb-link">
           내 작업공간

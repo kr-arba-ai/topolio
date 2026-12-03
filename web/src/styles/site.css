@@ -508,11 +508,6 @@
   color: var(--muted);
 }
 
-/* Editor top bar: workspace name links back to the list. */
-.topbar .brand {
-  text-decoration: none;
-}
-
 .crumb-link {
   color: var(--muted);
   text-decoration: none;

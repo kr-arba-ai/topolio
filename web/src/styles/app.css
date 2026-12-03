@@ -83,12 +83,29 @@ button {
   flex-shrink: 0;
 }
 
-.brand {
+/*
+ * The shared Topolio brand (topolio.css) outside a .tp page: give it the
+ * main page's tokens and font, and keep it still like the workspace list.
+ */
+.topbar-brand {
+  --tp-ink: #0f172a;
+  --tp-muted: #64748b;
+  --tp-blue: #2563eb;
+  --tp-violet: #7c3aed;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 700;
-  color: var(--accent);
+  flex-shrink: 0;
+  padding-right: 6px;
+  color: var(--tp-ink);
+  font-family: 'Pretendard Variable', Pretendard, 'Noto Sans KR', system-ui, -apple-system, sans-serif;
+}
+
+.topbar-brand a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.topbar-brand .tp-brand-mark::after {
+  display: none;
 }
 
 .crumbs {
@@ -214,6 +231,8 @@ button {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  /* Nothing in the canvas column may paint over the event panel next to it. */
+  overflow: hidden;
 }
 
 /* ----- canvas ----------------------------------------------------------- */
@@ -490,6 +509,9 @@ button {
 .palette {
   display: flex;
   align-items: stretch;
+  /* A narrow window scrolls the palette instead of spilling it under the event panel. */
+  overflow-x: auto;
+  scrollbar-width: thin;
   gap: 16px;
   padding: 10px 16px;
   border-top: 1px solid var(--line);
@@ -548,6 +570,7 @@ button {
 
 .events {
   position: relative;
+  background: var(--surface);
   width: 440px; /* overridden by the saved width */
   max-width: 70vw;
   display: flex;

@@ -1,4 +1,6 @@
+import { useRef, useState } from 'react';
 import { Link } from 'react-router';
+import { ApiError, api } from '../api/rest';
 import { useEditor } from '../store/editor';
 import { Icon } from './Icon';
 import { SettingsButton } from './SettingsPanel';
@@ -9,8 +11,8 @@ const STATUS_LABEL = { connecting: '연결 중', open: '연결됨', closed: '연
 export function TopBar() {
   const status = useEditor((s) => s.status);
   const saveState = useEditor((s) => s.saveState);
-  const workspaceName = useEditor((s) => s.workspaceName);
   const topology = useEditor((s) => s.topology);
+  const topologyId = useEditor((s) => s.topologyId);
   const send = useEditor((s) => s.send);
   const canUndo = useEditor((s) => s.canUndo);
   const canRedo = useEditor((s) => s.canRedo);
@@ -23,10 +25,17 @@ export function TopBar() {
       </Link>
       <nav className="crumbs">
         <Link to="/workspaces" className="crumb-link">
-          {workspaceName || '…'}
+          내 작업공간
         </Link>
         <Icon name="chevron_right" size={18} />
-        <strong>{topology?.name ?? '…'}</strong>
+        <WorkspaceTitle />
+        {/* A workspace normally holds one topology ("default"), named like the workspace. */}
+        {topology && topologyId !== 'default' && (
+          <>
+            <Icon name="chevron_right" size={18} />
+            <span>{topology.name}</span>
+          </>
+        )}
       </nav>
       <div className="history-btns">
         <button className="icon-btn" disabled={!canUndo} onClick={() => send({ type: 'undo' })} title="되돌리기 (Ctrl+Z)" aria-label="되돌리기">
@@ -49,5 +58,82 @@ export function TopBar() {
       <SettingsButton />
       <UserMenu />
     </header>
+  );
+}
+
+/**
+ * The workspace name. Double-click it (or the pencil) to rename it in place:
+ * Enter or leaving the field saves, Esc cancels.
+ */
+function WorkspaceTitle() {
+  const workspace = useEditor((s) => s.workspace);
+  const name = useEditor((s) => s.workspaceName);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  // Esc closes the input, which also blurs it; this keeps that blur from saving.
+  const cancelled = useRef(false);
+
+  const startEdit = () => {
+    if (!workspace) return;
+    setDraft(name);
+    cancelled.current = false;
+    setEditing(true);
+  };
+
+  const save = async () => {
+    if (saving || cancelled.current) return;
+    const trimmed = draft.trim();
+    if (!trimmed || trimmed === name) {
+      setEditing(false);
+      return;
+    }
+    setSaving(true);
+    try {
+      const ws = await api.renameWorkspace(workspace, trimmed);
+      useEditor.setState({ workspaceName: ws.name });
+      setEditing(false);
+    } catch (err) {
+      useEditor.getState().showToast(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (editing) {
+    return (
+      <input
+        className="title-input"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          e.stopPropagation(); // keep canvas shortcuts (Delete, F2, ...) out of the field
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            void save();
+          } else if (e.key === 'Escape') {
+            cancelled.current = true;
+            setEditing(false);
+          }
+        }}
+        onBlur={() => void save()}
+        maxLength={40}
+        aria-label="작업공간 이름"
+        disabled={saving}
+        autoFocus
+        onFocus={(e) => e.target.select()}
+      />
+    );
+  }
+
+  return (
+    <span className="crumb-title">
+      <strong onDoubleClick={startEdit} title="두 번 클릭해서 이름 바꾸기">
+        {name || '…'}
+      </strong>
+      <button className="icon-btn title-edit" onClick={startEdit} title="이름 바꾸기" aria-label="작업공간 이름 바꾸기">
+        <Icon name="edit" size={16} />
+      </button>
+    </span>
   );
 }

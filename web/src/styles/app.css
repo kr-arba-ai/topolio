@@ -103,6 +103,38 @@ button {
   font-weight: 500;
 }
 
+.crumb-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.crumb-title strong {
+  cursor: text;
+}
+
+/* The pencil shows when the title is hovered or the button has focus. */
+.crumb-title .title-edit {
+  opacity: 0;
+  padding: 2px;
+}
+
+.crumb-title:hover .title-edit,
+.crumb-title .title-edit:focus-visible {
+  opacity: 1;
+}
+
+.title-input {
+  font: inherit;
+  font-weight: 500;
+  color: var(--text);
+  width: 220px;
+  padding: 2px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
 .pill {
   display: inline-flex;
   align-items: center;

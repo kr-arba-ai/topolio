@@ -25,10 +25,7 @@ export function TopolioMark({ size = 20 }: { size?: number }) {
   );
 }
 
-/**
- * Logo + "Topolio" for the main, login and sign-up pages.
- * (The rest of the app still uses the old `Brand` until the full rename.)
- */
+/** Logo + "Topolio" for the main, login, sign-up and workspace pages. */
 export function TopolioBrand({ to = '/' }: { to?: string }) {
   return (
     <Link to={to} className="tp-brand" aria-label="Topolio 홈">

@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { ApiError, api, editorPath, type Workspace } from '../api/rest';
 import { Icon } from '../components/Icon';
-import { Brand, UserMenu } from '../components/SiteParts';
+import { AppShell } from '../components/topolio/AppShell';
 import { useSession } from '../store/session';
+
+const createdLabel = (ws: Workspace) => `${new Date(ws.created_at * 1000).toLocaleDateString('ko-KR')} 만듦`;
 
 /** The logged-in user's workspaces: open one or add a new one. */
 export function WorkspacesPage() {
@@ -33,63 +35,89 @@ export function WorkspacesPage() {
   const renamed = (ws: Workspace) => setList((old) => old?.map((w) => (w.id === ws.id ? ws : w)) ?? null);
 
   return (
-    <div className="site site-app">
-      <header className="site-header">
-        <Brand to="/workspaces" />
-        <nav className="site-nav">
-          <UserMenu />
-        </nav>
-      </header>
+    <AppShell>
+      <div className="tp-ws-head tp-app-in">
+        <div>
+          <span className="tp-kicker">WORKSPACES</span>
+          <h1>
+            작업공간
+            {list && <span className="tp-ws-count">{list.length}</span>}
+          </h1>
+          <p className="tp-muted">{user?.display_name}님의 작업공간이에요. 눌러서 들어가면 토폴로지 편집 화면이 열려요.</p>
+        </div>
+        {!adding && (
+          <button className="tp-btn tp-btn-sm" onClick={() => setAdding(true)}>
+            <Icon name="add" size={18} />새 작업공간
+          </button>
+        )}
+      </div>
 
-      <main className="ws-main">
-        <div className="ws-head">
-          <div>
-            <h1>작업공간</h1>
-            <p className="muted">{user?.display_name}님의 작업공간이에요. 눌러서 들어가면 토폴로지 편집 화면이 열려요.</p>
-          </div>
+      {adding && (
+        <form className="tp-ws-new tp-app-in" onSubmit={create}>
+          <span className="tp-input">
+            <Icon name="folder" size={18} />
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => e.key === 'Escape' && setAdding(false)}
+              placeholder="작업공간 이름 (예: CCNA 2주차 VLAN 실습)"
+              maxLength={40}
+              aria-label="새 작업공간 이름"
+              autoFocus
+            />
+          </span>
+          <button type="submit" className="tp-btn tp-btn-sm" disabled={!name.trim()}>
+            만들기
+          </button>
+          <button type="button" className="tp-btn tp-btn-ghost tp-btn-sm" onClick={() => setAdding(false)}>
+            취소
+          </button>
+        </form>
+      )}
+
+      {error && (
+        <div className="tp-auth-error tp-ws-error" role="alert">
+          <Icon name="error" size={18} />
+          {error}
+        </div>
+      )}
+
+      {list === null && !error && (
+        <div className="tp-ws-grid" aria-label="불러오는 중">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="tp-ws-card tp-ws-skeleton" />
+          ))}
+        </div>
+      )}
+
+      {list && (
+        <div className="tp-ws-grid tp-app-in" style={{ '--d': '0.06s' } as React.CSSProperties}>
+          {list.map((ws) => (
+            <WorkspaceCard key={ws.id} ws={ws} onRenamed={renamed} onError={setError} />
+          ))}
           {!adding && (
-            <button className="sbtn sbtn-primary" onClick={() => setAdding(true)}>
-              <Icon name="add" size={18} />새 작업공간
+            <button className="tp-ws-card tp-ws-add" onClick={() => setAdding(true)}>
+              <span className="tp-ws-add-icon">
+                <Icon name="add" size={22} />
+              </span>
+              <span>새 작업공간</span>
+              {list.length === 0 && <small className="tp-muted">첫 토폴로지를 만들어 보세요</small>}
             </button>
           )}
         </div>
+      )}
+    </AppShell>
+  );
+}
 
-        {adding && (
-          <form className="ws-new" onSubmit={create}>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="작업공간 이름 (예: CCNA 2주차 VLAN 실습)" maxLength={40} autoFocus />
-            <button type="submit" className="sbtn sbtn-primary" disabled={!name.trim()}>
-              만들기
-            </button>
-            <button type="button" className="sbtn sbtn-ghost" onClick={() => setAdding(false)}>
-              취소
-            </button>
-          </form>
-        )}
-
-        {error && (
-          <div className="auth-error" role="alert">
-            <Icon name="error" size={18} />
-            {error}
-          </div>
-        )}
-
-        {list === null && !error && <p className="muted">불러오는 중…</p>}
-
-        {list && (
-          <div className="ws-grid">
-            {list.map((ws) => (
-              <WorkspaceCard key={ws.id} ws={ws} onRenamed={renamed} onError={setError} />
-            ))}
-            {!adding && (
-              <button className="ws-card ws-card-add" onClick={() => setAdding(true)}>
-                <Icon name="add" size={28} />
-                <span>새 작업공간</span>
-              </button>
-            )}
-          </div>
-        )}
-      </main>
-    </div>
+/** Card thumbnail: a quiet dot grid with the workspace icon. */
+function Thumb() {
+  return (
+    <span className="tp-ws-thumb">
+      <span className="tp-ws-icon">
+        <Icon name="lan" size={22} />
+      </span>
+    </span>
   );
 }
 
@@ -108,7 +136,6 @@ function WorkspaceCard({
   const [saving, setSaving] = useState(false);
   // Esc closes the input, which also blurs it; this keeps that blur from saving.
   const cancelled = useRef(false);
-  const created = <span className="muted">{new Date(ws.created_at * 1000).toLocaleDateString('ko-KR')} 만듦</span>;
 
   const startEdit = () => {
     setName(ws.name);
@@ -138,42 +165,43 @@ function WorkspaceCard({
 
   if (editing) {
     return (
-      <form className="ws-card ws-card-editing" onSubmit={save}>
-        <span className="ws-card-icon">
-          <Icon name="lan" size={22} />
+      <form className="tp-ws-card tp-ws-editing" onSubmit={save}>
+        <Thumb />
+        <span className="tp-ws-body">
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                cancelled.current = true;
+                setEditing(false);
+              }
+            }}
+            onBlur={() => save()}
+            maxLength={40}
+            aria-label="작업공간 이름"
+            disabled={saving}
+            autoFocus
+            onFocus={(e) => e.target.select()}
+          />
+          <span className="tp-ws-meta">Enter로 저장 · Esc로 취소</span>
         </span>
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              cancelled.current = true;
-              setEditing(false);
-            }
-          }}
-          onBlur={() => save()}
-          maxLength={40}
-          aria-label="작업공간 이름"
-          disabled={saving}
-          autoFocus
-          onFocus={(e) => e.target.select()}
-        />
-        {created}
       </form>
     );
   }
 
   return (
-    <div className="ws-item">
-      <Link to={editorPath(ws.id)} className="ws-card">
-        <span className="ws-card-icon">
-          <Icon name="lan" size={22} />
+    <div className="tp-ws-item">
+      <Link to={editorPath(ws.id)} className="tp-ws-card">
+        <Thumb />
+        <span className="tp-ws-body">
+          <strong>{ws.name}</strong>
+          <span className="tp-ws-meta">{createdLabel(ws)}</span>
         </span>
-        <strong>{ws.name}</strong>
-        {created}
+        <Icon name="arrow_forward" size={18} className="tp-ws-go" />
       </Link>
-      <button className="ws-rename" onClick={startEdit} title="이름 바꾸기" aria-label={`${ws.name} 이름 바꾸기`}>
-        <Icon name="edit" size={18} />
+      <button className="tp-ws-rename" onClick={startEdit} title="이름 바꾸기" aria-label={`${ws.name} 이름 바꾸기`}>
+        <Icon name="edit" size={16} />
       </button>
     </div>
   );

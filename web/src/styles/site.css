@@ -374,8 +374,7 @@
   color: var(--muted);
 }
 
-.auth-field input,
-.ws-new input {
+.auth-field input {
   height: 44px;
   padding: 0 14px;
   border: 1px solid var(--line-strong);
@@ -389,8 +388,7 @@
     box-shadow 0.15s;
 }
 
-.auth-field input:focus,
-.ws-new input:focus {
+.auth-field input:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 4px var(--accent-soft);
@@ -502,170 +500,6 @@
   background: var(--surface-2);
 }
 
-/* ----- workspaces ----- */
-
-.ws-main {
-  width: 100%;
-  max-width: 1100px;
-  margin: 0 auto;
-  padding: 36px 28px 64px;
-}
-
-.ws-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
-}
-
-.ws-head h1 {
-  margin: 0 0 4px;
-  font-size: 26px;
-  letter-spacing: -0.02em;
-}
-
-.ws-head p {
-  margin: 0;
-}
-
-.ws-new {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 20px;
-}
-
-.ws-new input {
-  flex: 1;
-  max-width: 460px;
-}
-
-.ws-new .sbtn {
-  height: 44px;
-}
-
-.ws-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 16px;
-  margin-top: 8px;
-}
-
-.ws-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-height: 140px;
-  padding: 20px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: #fff;
-  color: var(--text);
-  text-decoration: none;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    border-color 0.15s,
-    box-shadow 0.15s,
-    transform 0.15s;
-}
-
-.ws-card:hover {
-  border-color: #b9c9f5;
-  box-shadow: 0 8px 24px rgba(37, 99, 235, 0.12);
-  transform: translateY(-1px);
-}
-
-.ws-card strong {
-  margin-top: auto;
-  font-size: 16px;
-}
-
-.ws-card .muted {
-  font-size: 12px;
-}
-
-.ws-card-icon {
-  display: inline-flex;
-  align-self: flex-start;
-  padding: 9px;
-  border-radius: 10px;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.ws-item {
-  position: relative;
-  display: flex;
-}
-
-.ws-item .ws-card {
-  flex: 1;
-}
-
-/* Pencil in the card's corner; shown on hover or keyboard focus. */
-.ws-rename {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  display: inline-flex;
-  padding: 6px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  opacity: 0;
-  transition:
-    opacity 0.15s,
-    background 0.15s;
-}
-
-.ws-item:hover .ws-rename,
-.ws-rename:focus-visible {
-  opacity: 1;
-}
-
-.ws-rename:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.ws-card-editing {
-  cursor: default;
-  border-color: var(--accent);
-}
-
-.ws-card-editing input {
-  margin-top: auto;
-  padding: 4px 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  font: inherit;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.ws-card-editing input:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.ws-card-add {
-  align-items: center;
-  justify-content: center;
-  border-style: dashed;
-  background: transparent;
-  color: var(--muted);
-}
-
-.ws-card-add:hover {
-  color: var(--accent);
-  background: #fff;
-}
-
 .page-loading {
   display: flex;
   align-items: center;
@@ -713,16 +547,6 @@
   .auth-main {
     padding: 20px;
   }
-}
-
-/* Editor link to a workspace that is missing or someone else's. */
-.ws-missing {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  padding-top: 120px;
-  text-align: center;
 }
 
 /* ----- SNS login buttons (only providers the server has configured) ----- */

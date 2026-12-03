@@ -1,19 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, Navigate, useLocation, useNavigate } from 'react-router';
+import { Navigate, useLocation, useNavigate } from 'react-router';
 import { useSession } from '../store/session';
 import { Icon } from './Icon';
-
-/** Logo + name, linking to the main page. */
-export function Brand({ to = '/' }: { to?: string }) {
-  return (
-    <Link to={to} className="site-brand">
-      <span className="site-logo">
-        <Icon name="hub" size={20} />
-      </span>
-      Topolio
-    </Link>
-  );
-}
 
 /** Round avatar with the user's initial and a small menu. */
 export function UserMenu() {

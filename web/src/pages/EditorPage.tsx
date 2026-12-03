@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Connection, topologySocketUrl } from '../api/connection';
 import { api, ApiError } from '../api/rest';
-import { Brand } from '../components/SiteParts';
 import { Canvas } from '../components/Canvas';
 import { ConsoleWindows } from '../components/ConsoleWindow';
 import { EventPanel } from '../components/EventPanel';
+import { Icon } from '../components/Icon';
+import { AppShell } from '../components/topolio/AppShell';
 import { Palette } from '../components/Palette';
 import { TopBar } from '../components/TopBar';
 import { useEditor } from '../store/editor';
@@ -92,18 +93,19 @@ export function EditorPage() {
 
 function WorkspaceMissing() {
   return (
-    <div className="site site-app">
-      <header className="site-header">
-        <Brand to="/workspaces" />
-      </header>
-      <main className="ws-main ws-missing">
+    <AppShell>
+      <div className="tp-ws-missing tp-app-in">
+        <span className="tp-ws-missing-icon">
+          <Icon name="folder_off" size={26} />
+        </span>
         <h1>작업공간을 찾을 수 없어요</h1>
-        <p className="muted">없는 작업공간이거나 다른 사용자의 작업공간이에요.</p>
-        <Link to="/workspaces" className="sbtn sbtn-primary">
+        <p className="tp-muted">없는 작업공간이거나 다른 사용자의 작업공간이에요.</p>
+        <Link to="/workspaces" className="tp-btn tp-btn-sm">
           내 작업공간으로
+          <Icon name="arrow_forward" size={18} className="tp-btn-arrow" />
         </Link>
-      </main>
-    </div>
+      </div>
+    </AppShell>
   );
 }
 

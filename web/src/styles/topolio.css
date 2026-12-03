@@ -1,6 +1,6 @@
 /*
- * Topolio public pages: main, login and sign-up.
- * Everything is scoped under `.tp` so the editor and workspace pages are untouched.
+ * Topolio public pages: main, login and sign-up (and the base for workspaces.css).
+ * Everything is scoped under `.tp` so the editor is untouched.
  */
 
 @property --tp-angle {

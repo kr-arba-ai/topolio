@@ -85,6 +85,13 @@ pub enum Cmd {
     NoSwitchportAccessVlan,
     SwitchportTrunkNativeVlan,
     NoSwitchportTrunkNativeVlan,
+    SwitchportTrunkAllowed,
+    SwitchportTrunkAllowedAdd,
+    SwitchportTrunkAllowedRemove,
+    SwitchportTrunkAllowedExcept,
+    SwitchportTrunkAllowedAll,
+    SwitchportTrunkAllowedNone,
+    NoSwitchportTrunkAllowed,
     // EtherChannel
     ChannelGroupActive,
     ChannelGroupPassive,
@@ -795,6 +802,9 @@ const SWITCHPORT_MODE: Tok = Kw("mode", "Set trunking mode of the interface");
 const ACCESS: Tok = Kw("access", "Set access mode characteristics of the interface");
 const TRUNK: Tok = Kw("trunk", "Set trunking characteristics of the interface");
 const SP_VLAN: Tok = Kw("vlan", "Set VLAN when interface is in access mode");
+const ALLOWED: Tok = Kw("allowed", "Set allowed VLAN characteristics when interface is in trunking mode");
+const ALLOWED_VLAN: Tok = Kw("vlan", "Set allowed VLANs when interface is in trunking mode");
+const ALLOWED_LIST: Tok = Word("VLAN IDs of the allowed VLANs, example: 5,6 or 10-20");
 const NATIVE: Tok = Kw("native", "Set trunking native characteristics when interface is in trunking mode");
 
 static SWITCH_INTERFACE: &[Spec] = &[
@@ -804,6 +814,13 @@ static SWITCH_INTERFACE: &[Spec] = &[
     spec(Cmd::NoSwitchportAccessVlan, &[NO, SWITCHPORT, ACCESS, SP_VLAN]),
     spec(Cmd::SwitchportTrunkNativeVlan, &[SWITCHPORT, TRUNK, NATIVE, Kw("vlan", "Set native VLAN when interface is in trunking mode"), VLAN_ID]),
     spec(Cmd::NoSwitchportTrunkNativeVlan, &[NO, SWITCHPORT, TRUNK, NATIVE, Kw("vlan", "Set native VLAN when interface is in trunking mode")]),
+    spec(Cmd::SwitchportTrunkAllowed, &[SWITCHPORT, TRUNK, ALLOWED, ALLOWED_VLAN, ALLOWED_LIST]),
+    spec(Cmd::SwitchportTrunkAllowedAdd, &[SWITCHPORT, TRUNK, ALLOWED, ALLOWED_VLAN, Kw("add", "add VLANs to the current list"), ALLOWED_LIST]),
+    spec(Cmd::SwitchportTrunkAllowedRemove, &[SWITCHPORT, TRUNK, ALLOWED, ALLOWED_VLAN, Kw("remove", "remove VLANs from the current list"), ALLOWED_LIST]),
+    spec(Cmd::SwitchportTrunkAllowedExcept, &[SWITCHPORT, TRUNK, ALLOWED, ALLOWED_VLAN, Kw("except", "all VLANs except the following"), ALLOWED_LIST]),
+    spec(Cmd::SwitchportTrunkAllowedAll, &[SWITCHPORT, TRUNK, ALLOWED, ALLOWED_VLAN, Kw("all", "all VLANs")]),
+    spec(Cmd::SwitchportTrunkAllowedNone, &[SWITCHPORT, TRUNK, ALLOWED, ALLOWED_VLAN, Kw("none", "no VLANs")]),
+    spec(Cmd::NoSwitchportTrunkAllowed, &[NO, SWITCHPORT, TRUNK, ALLOWED, ALLOWED_VLAN]),
 ];
 
 /// Switched or routed port, on layer 3 switches.

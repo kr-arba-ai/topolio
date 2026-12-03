@@ -104,6 +104,10 @@ pub struct SwitchPort {
     pub mode: PortMode,
     pub access_vlan: u16,
     pub native_vlan: u16,
+    /// `switchport trunk allowed vlan`: the VLANs a trunk carries
+    /// (`None` = all of them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_vlans: Option<BTreeSet<u16>>,
     /// EtherChannel membership.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<ChannelGroup>,
@@ -122,6 +126,7 @@ impl Default for SwitchPort {
             mode: PortMode::Access,
             access_vlan: DEFAULT_VLAN,
             native_vlan: DEFAULT_VLAN,
+            allowed_vlans: None,
             channel: None,
             routed: false,
             security: Default::default(),
@@ -152,9 +157,14 @@ impl SwitchPort {
         match (self.mode, tag) {
             (PortMode::Access, None) => Some(self.access_vlan),
             (PortMode::Access, Some(_)) => None,
-            (PortMode::Trunk, None) => Some(self.native_vlan),
-            (PortMode::Trunk, Some(v)) => Some(v),
+            (PortMode::Trunk, None) => Some(self.native_vlan).filter(|&v| self.permits(v)),
+            (PortMode::Trunk, Some(v)) => Some(v).filter(|&v| self.permits(v)),
         }
+    }
+
+    /// Whether a trunk's allowed list lets `vlan` through.
+    pub fn permits(&self, vlan: u16) -> bool {
+        self.allowed_vlans.as_ref().map_or(true, |list| list.contains(&vlan))
     }
 
     pub fn carries(&self, vlan: u16) -> bool {
@@ -163,7 +173,7 @@ impl SwitchPort {
         }
         match self.mode {
             PortMode::Access => self.access_vlan == vlan,
-            PortMode::Trunk => true,
+            PortMode::Trunk => self.permits(vlan),
         }
     }
 

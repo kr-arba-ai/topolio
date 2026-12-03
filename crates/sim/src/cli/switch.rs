@@ -15,6 +15,7 @@ use crate::switch::{
     ROOT_PRIMARY_PRIORITY, ROOT_SECONDARY_PRIORITY,
     DEFAULT_VLAN, FAST_PORT_COUNT, GIGABIT_PORT_COUNT, L3_SWITCH_MODEL, SWITCH_MODEL,
 };
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 impl IosDevice for Switch {
@@ -129,6 +130,56 @@ impl IosDevice for Switch {
                 match mode {
                     // A port channel passes its settings on to every member,
                     // and a member keeps the settings of its channel.
+                    CliMode::PortChannelConfig(id) => self.set_channel_switchport(id, change),
+                    CliMode::InterfaceConfig(port) => match self.switchports[port].channel {
+                        Some(c) => self.set_channel_switchport(c.group, change),
+                        None => self.set_switchport(port, change),
+                    },
+                    _ => return,
+                }
+                actions.push(Action::ConfigChanged);
+            }
+
+            Cmd::SwitchportTrunkAllowed
+            | Cmd::SwitchportTrunkAllowedAdd
+            | Cmd::SwitchportTrunkAllowedRemove
+            | Cmd::SwitchportTrunkAllowedExcept
+            | Cmd::SwitchportTrunkAllowedAll
+            | Cmd::SwitchportTrunkAllowedNone
+            | Cmd::NoSwitchportTrunkAllowed => {
+                if let CliMode::InterfaceConfig(port) = mode {
+                    if self.switchports[port].routed {
+                        say(actions, format!("% {} is a routed port: enter 'switchport' first\n", self.interfaces[port].name));
+                        return;
+                    }
+                }
+                let listed: BTreeSet<u16> = match cmd {
+                    Cmd::SwitchportTrunkAllowed
+                    | Cmd::SwitchportTrunkAllowedAdd
+                    | Cmd::SwitchportTrunkAllowedRemove
+                    | Cmd::SwitchportTrunkAllowedExcept => match parse_vlan_list(&word_arg(args, 0)) {
+                        Some(v) => v.into_iter().collect(),
+                        None => {
+                            say(actions, "% Invalid VLAN list. Use for example 1,3-5,7\n".into());
+                            return;
+                        }
+                    },
+                    _ => BTreeSet::new(),
+                };
+                let all: BTreeSet<u16> = (1..=4094).collect();
+                let change = |sp: &mut SwitchPort| {
+                    let current = sp.allowed_vlans.clone().unwrap_or_else(|| all.clone());
+                    let next = match cmd {
+                        Cmd::SwitchportTrunkAllowed => listed.clone(),
+                        Cmd::SwitchportTrunkAllowedAdd => current.union(&listed).copied().collect(),
+                        Cmd::SwitchportTrunkAllowedRemove => current.difference(&listed).copied().collect(),
+                        Cmd::SwitchportTrunkAllowedExcept => all.difference(&listed).copied().collect(),
+                        Cmd::SwitchportTrunkAllowedNone => BTreeSet::new(),
+                        _ => all.clone(),
+                    };
+                    sp.allowed_vlans = (next != all).then_some(next);
+                };
+                match mode {
                     CliMode::PortChannelConfig(id) => self.set_channel_switchport(id, change),
                     CliMode::InterfaceConfig(port) => match self.switchports[port].channel {
                         Some(c) => self.set_channel_switchport(c.group, change),
@@ -270,6 +321,9 @@ impl IosDevice for Switch {
         if sp.native_vlan != DEFAULT_VLAN {
             let _ = writeln!(out, " switchport trunk native vlan {}", sp.native_vlan);
         }
+        if let Some(list) = &sp.allowed_vlans {
+            let _ = writeln!(out, " switchport trunk allowed vlan {}", vlan_ranges(list, false));
+        }
         match sp.mode {
             PortMode::Access if sp.access_vlan != DEFAULT_VLAN => out.push_str(" switchport mode access\n"),
             PortMode::Access => {}
@@ -293,6 +347,9 @@ impl IosDevice for Switch {
             }
             if sp.native_vlan != DEFAULT_VLAN {
                 let _ = writeln!(out, " switchport trunk native vlan {}", sp.native_vlan);
+            }
+            if let Some(list) = &sp.allowed_vlans {
+                let _ = writeln!(out, " switchport trunk allowed vlan {}", vlan_ranges(list, false));
             }
             if sp.mode == PortMode::Trunk {
                 out.push_str(" switchport mode trunk\n");
@@ -688,7 +745,6 @@ impl Switch {
         if trunks.is_empty() {
             return String::new();
         }
-        let all_vlans: Vec<String> = self.vlans.keys().map(u16::to_string).collect();
         let mut out = String::from("Port        Mode         Encapsulation  Status        Native vlan\n");
         for &p in &trunks {
             let status = if self.interfaces[p].oper_up { "trunking" } else { "not-trunking" };
@@ -704,11 +760,15 @@ impl Switch {
         }
         out.push_str("\nPort        Vlans allowed on trunk\n");
         for &p in &trunks {
-            let _ = writeln!(out, "{:<12}1-4094", self.logical_name(p));
+            let allowed = self.switchports[p].allowed_vlans.as_ref().map_or("1-4094".to_string(), |l| vlan_ranges(l, true));
+            let _ = writeln!(out, "{:<12}{allowed}", self.logical_name(p));
         }
         out.push_str("\nPort        Vlans allowed and active in management domain\n");
         for &p in &trunks {
-            let _ = writeln!(out, "{:<12}{}", self.logical_name(p), all_vlans.join(","));
+            let active: Vec<String> =
+                self.vlans.keys().filter(|&&v| self.switchports[p].permits(v)).map(u16::to_string).collect();
+            let active = if active.is_empty() { "none".into() } else { active.join(",") };
+            let _ = writeln!(out, "{:<12}{active}", self.logical_name(p));
         }
         out.push_str("\nPort        Vlans in spanning tree forwarding state and not pruned\n");
         for &p in &trunks {
@@ -855,6 +915,36 @@ impl Switch {
 }
 
 /// `10`, `1,3-5,7`: a list of VLAN ids.
+/// A set of VLANs written as ranges, like IOS: `show interfaces trunk` joins
+/// two neighbours ("5-6"), `show running-config` only three or more ("5,6").
+fn vlan_ranges(list: &BTreeSet<u16>, join_pairs: bool) -> String {
+    if list.is_empty() {
+        return "none".into();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut iter = list.iter().copied();
+    let first = iter.next().unwrap_or(0);
+    let (mut start, mut end) = (first, first);
+    let flush = |start: u16, end: u16, parts: &mut Vec<String>| match end - start {
+        0 => parts.push(start.to_string()),
+        1 if !join_pairs => {
+            parts.push(start.to_string());
+            parts.push(end.to_string());
+        }
+        _ => parts.push(format!("{start}-{end}")),
+    };
+    for v in iter {
+        if v == end + 1 {
+            end = v;
+            continue;
+        }
+        flush(start, end, &mut parts);
+        (start, end) = (v, v);
+    }
+    flush(start, end, &mut parts);
+    parts.join(",")
+}
+
 fn parse_vlan_list(text: &str) -> Option<Vec<u16>> {
     let mut vlans = Vec::new();
     for part in text.split(',') {

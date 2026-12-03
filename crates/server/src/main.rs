@@ -13,7 +13,8 @@
 //! * everything else: the built web client (`web/dist`)
 //!
 //! Configuration (environment variables):
-//! * `NETSIM_ADDR`     listen address, default `127.0.0.1:8080`
+//! * `NETSIM_ADDR`     listen address, default `0.0.0.0:8080` (all interfaces, reachable from outside;
+//!                    use `127.0.0.1:8080` for local-only)
 //! * `NETSIM_WEB_DIR`  built client directory, default `<repo>/web/dist`
 //! * `NETSIM_DATA_DIR` where topologies are saved, default `./data`
 //! * `NETSIM_DB`       SQLite file with accounts and workspaces,
@@ -62,7 +63,7 @@ async fn main() {
         )
         .init();
 
-    let addr = std::env::var("NETSIM_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
+    let addr = std::env::var("NETSIM_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let web_dir = std::env::var("NETSIM_WEB_DIR")
         .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist").into());
     let data_dir = std::env::var("NETSIM_DATA_DIR").unwrap_or_else(|_| "data".into());
@@ -70,7 +71,7 @@ async fn main() {
 
     let db = SqliteDb::open(std::path::Path::new(&db_path)).expect("cannot open the database");
     let store = Arc::new(store::FileStore::new(data_dir));
-    let public_url = std::env::var("NETSIM_PUBLIC_URL").unwrap_or_else(|_| format!("http://{addr}"));
+    let public_url = std::env::var("NETSIM_PUBLIC_URL").unwrap_or_else(|_| format!("http://{}", addr.replace("0.0.0.0", "127.0.0.1")));
     let oauth = oauth::Providers::from_env(&public_url);
     for p in oauth.list() {
         tracing::info!("SNS login enabled: {} ({public_url}/api/auth/oauth/{}/callback)", p.name, p.id);

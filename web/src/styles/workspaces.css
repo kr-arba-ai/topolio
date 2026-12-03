@@ -31,17 +31,12 @@
   mask-image: linear-gradient(180deg, #000 0, transparent 420px);
 }
 
+/* Same 70px bar as the main page. flex: none keeps a long card list from
+   squeezing it (.tp-app is a column that scrolls). */
 .tp-app-header {
-  height: 64px;
+  flex: none;
   background: rgba(255, 255, 255, 0.78);
   border-color: var(--tp-line);
-}
-
-.tp-app .tp-brand-mark {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  box-shadow: 0 4px 12px -4px rgba(79, 70, 229, 0.5);
 }
 
 .tp-app .tp-brand-mark::after {

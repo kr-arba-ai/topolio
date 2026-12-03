@@ -205,7 +205,25 @@ function Terminal({ device, ios }: { device: number; ios: boolean }) {
       send({ type: 'console_break', device });
       return;
     }
-    if (busy || e.target !== inputRef.current) return;
+    if (busy) return;
+    if (e.target !== inputRef.current) {
+      // Focus is on the output (text was selected there): typing still goes
+      // to the command line, which drops the selection like a terminal does.
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const typed = e.key.length === 1 && !(e.key === '?' && ios && !hidden); // IOS `?` is help, handled below
+      if (typed) {
+        e.preventDefault();
+        setInput((v) => v + e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        setInput((v) => v.slice(0, -1));
+      } else if (!['Enter', 'ArrowUp', 'ArrowDown', 'Tab', '?'].includes(e.key)) {
+        return;
+      }
+      inputRef.current?.focus({ preventScroll: true });
+      scrollToEnd();
+      if (typed || e.key === 'Backspace') return;
+    }
     if (['Enter', 'ArrowUp', 'ArrowDown', 'Tab', '?'].includes(e.key)) scrollToEnd();
     switch (e.key) {
       case 'Enter':

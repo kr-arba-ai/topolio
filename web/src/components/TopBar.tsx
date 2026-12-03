@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { ApiError, api } from '../api/rest';
 import { useEditor } from '../store/editor';
@@ -63,7 +63,7 @@ export function TopBar() {
 
 /**
  * The workspace name. Double-click it (or the pencil) to rename it in place:
- * Enter or leaving the field saves, Esc cancels.
+ * Enter saves; Esc or clicking anywhere else cancels.
  */
 function WorkspaceTitle() {
   const workspace = useEditor((s) => s.workspace);
@@ -71,18 +71,28 @@ function WorkspaceTitle() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
-  // Esc closes the input, which also blurs it; this keeps that blur from saving.
-  const cancelled = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // A click anywhere outside the field cancels. Listening in the capture
+  // phase catches clicks the canvas handles itself (it keeps the focus, so
+  // the field would never blur).
+  useEffect(() => {
+    if (!editing) return;
+    const onDown = (e: PointerEvent) => {
+      if (!inputRef.current?.contains(e.target as Node)) setEditing(false);
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    return () => window.removeEventListener('pointerdown', onDown, true);
+  }, [editing]);
 
   const startEdit = () => {
     if (!workspace) return;
     setDraft(name);
-    cancelled.current = false;
     setEditing(true);
   };
 
   const save = async () => {
-    if (saving || cancelled.current) return;
+    if (saving) return;
     const trimmed = draft.trim();
     if (!trimmed || trimmed === name) {
       setEditing(false);
@@ -103,6 +113,7 @@ function WorkspaceTitle() {
   if (editing) {
     return (
       <input
+        ref={inputRef}
         className="title-input"
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
@@ -112,11 +123,10 @@ function WorkspaceTitle() {
             e.preventDefault();
             void save();
           } else if (e.key === 'Escape') {
-            cancelled.current = true;
             setEditing(false);
           }
         }}
-        onBlur={() => void save()}
+        onBlur={() => !saving && setEditing(false)}
         maxLength={40}
         aria-label="작업공간 이름"
         disabled={saving}

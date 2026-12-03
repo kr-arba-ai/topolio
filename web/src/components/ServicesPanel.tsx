@@ -309,7 +309,7 @@ function DnsSection({ services, save }: SectionProps) {
         items={dns.records}
         keyField="name"
         fields={[
-          { key: 'name', label: '이름', placeholder: '예: www.netsim.lab' },
+          { key: 'name', label: '이름', placeholder: '예: www.topolio.lab' },
           { key: 'address', label: '주소 (A 레코드)', kind: 'ip', placeholder: '예: 192.168.1.20' },
         ]}
         emptyText="레코드가 없어요."

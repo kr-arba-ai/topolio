@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { readStored } from '../lib/storage';
 
 /**
  * Per-viewer display preferences, kept in the browser. When accounts
@@ -44,11 +45,11 @@ export const EVENTS_MIN_WIDTH = 280;
 export const EVENTS_MAX_WIDTH = 900;
 
 // v2: grid snap became on by default, so earlier saved values are not reused.
-const STORAGE_KEY = 'netsim.settings.v2';
+const STORAGE_KEY = 'topolio.settings.v2';
 
 function load(): Settings {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = readStored(STORAGE_KEY);
     return raw ? { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Settings>) } : DEFAULTS;
   } catch {
     return DEFAULTS;

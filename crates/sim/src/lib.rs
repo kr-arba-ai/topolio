@@ -1,4 +1,4 @@
-//! NetSim simulation engine.
+//! Topolio simulation engine.
 //!
 //! This crate knows nothing about networking I/O, HTTP or users. It models a
 //! topology (devices + cables), runs packets across it on a simulated clock

@@ -1,8 +1,8 @@
 //! Copies every workspace of one user to other users.
 //!
 //! ```text
-//! cargo run -p netsim-server --example copy_workspaces -- [data dir] [from] [to...]
-//! cargo run -p netsim-server --example copy_workspaces -- data user1 user2 user3
+//! cargo run -p topolio-server --example copy_workspaces -- [data dir] [from] [to...]
+//! cargo run -p topolio-server --example copy_workspaces -- data user1 user2 user3
 //! ```
 //!
 //! With no target users it copies to user2 … user10. A copy of workspace
@@ -24,7 +24,12 @@ fn main() {
         targets = (2..=10).map(|n| format!("user{n}")).collect();
     }
 
-    let db = Connection::open(Path::new(&data_dir).join("netsim.db")).expect("open netsim.db");
+    let db = {
+        // Before the server's first start under the new name the file is still netsim.db.
+        let dir = Path::new(&data_dir);
+        let path = if !dir.join("topolio.db").exists() && dir.join("netsim.db").exists() { dir.join("netsim.db") } else { dir.join("topolio.db") };
+        Connection::open(&path).expect("open the database")
+    };
     let mut query = db
         .prepare("SELECT id, name, created_at FROM workspaces WHERE owner = ?1 ORDER BY created_at, id")
         .expect("prepare");

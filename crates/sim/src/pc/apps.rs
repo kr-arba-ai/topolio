@@ -441,7 +441,7 @@ pub fn parse_url(url: &str) -> Result<(String, u16, String), String> {
     };
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() || host.chars().any(|c| c.is_whitespace()) {
-        return Err("주소를 입력하세요. 예: http://www.netsim.lab 또는 http://192.168.1.20".into());
+        return Err("주소를 입력하세요. 예: http://www.topolio.lab 또는 http://192.168.1.20".into());
     }
     Ok((host, port, path))
 }

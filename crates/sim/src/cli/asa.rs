@@ -623,7 +623,7 @@ impl Router {
 
     pub(crate) fn asa_show_version(&self) -> String {
         format!(
-            "\nNetSim {FIREWALL_MODEL} Firewall Version 1.0 (simulated)\n\n{} up 0 mins\n\nHardware:   {FIREWALL_MODEL}, 512 MB RAM\n\
+            "\nTopolio {FIREWALL_MODEL} Firewall Version 1.0 (simulated)\n\n{} up 0 mins\n\nHardware:   {FIREWALL_MODEL}, 512 MB RAM\n\
              {} Gigabit Ethernet interfaces\n\nLicensed features:\nMaximum Physical Interfaces       : {}\nInside Hosts                      : Unlimited\nFirewall                          : Enabled\n",
             self.shell.hostname,
             self.interfaces.len(),

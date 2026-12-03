@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
-  Restart the netsim server.
+  Restart the Topolio server.
 .DESCRIPTION
-  Stops any running netsim.exe, optionally rebuilds, and starts
-  target\release\netsim.exe from the repository folder.
+  Stops any running topolio.exe (or old netsim.exe), optionally rebuilds, and starts
+  target\release\topolio.exe from the repository folder.
   Default: hidden in the background. -Visible: in its own console window
   (closing that window stops the server).
-  Environment variables such as NETSIM_ADDR are inherited from this shell.
+  Environment variables such as TOPOLIO_ADDR (or the old NETSIM_ADDR) are
+  inherited from this shell.
 .EXAMPLE
   .\restart.ps1
   .\restart.ps1 -Build
@@ -19,9 +20,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$exe  = Join-Path $root 'target\release\netsim.exe'
+$exe  = Join-Path $root 'target\release\topolio.exe'
 $port = 8080
-if ($env:NETSIM_ADDR -match ':(\d+)$') { $port = [int]$Matches[1] }
+$addr = if ($env:TOPOLIO_ADDR) { $env:TOPOLIO_ADDR } else { $env:NETSIM_ADDR }
+if ($addr -match ':(\d+)$') { $port = [int]$Matches[1] }
 
 & (Join-Path $root 'stop.ps1')
 
@@ -38,7 +40,7 @@ if (-not (Test-Path $exe)) { throw "$exe not found; run with -Build" }
 
 $style = if ($Visible) { 'Normal' } else { 'Hidden' }
 $proc = Start-Process -FilePath $exe -WorkingDirectory $root -WindowStyle $style -PassThru
-Write-Host "Started netsim.exe (PID $($proc.Id), window: $style)"
+Write-Host "Started topolio.exe (PID $($proc.Id), window: $style)"
 
 $ok = $false
 for ($i = 0; $i -lt 20; $i++) {
@@ -55,5 +57,5 @@ if ($ok) {
         Write-Host "http://127.0.0.1:$port/ -> $code"
     } catch { Write-Warning "HTTP check failed: $_" }
 } else {
-    Write-Warning "netsim is not listening on port $port (exited: $($proc.HasExited))"
+    Write-Warning "topolio is not listening on port $port (exited: $($proc.HasExited))"
 }

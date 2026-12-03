@@ -10,7 +10,7 @@ export function Brand({ to = '/' }: { to?: string }) {
       <span className="site-logo">
         <Icon name="hub" size={20} />
       </span>
-      NetSim
+      Topolio
     </Link>
   );
 }

@@ -33,7 +33,7 @@ interface Pan {
 }
 
 const clampZoom = (k: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k));
-export const DEVICE_DRAG_TYPE = 'application/x-netsim-device';
+export const DEVICE_DRAG_TYPE = 'application/x-topolio-device';
 
 /** Devices (and text notes) being dragged: one, or the whole multi-selection. */
 export interface Drag {

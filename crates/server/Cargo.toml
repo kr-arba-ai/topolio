@@ -1,16 +1,16 @@
 [package]
-name = "netsim-server"
+name = "topolio-server"
 description = "HTTP + WebSocket server that runs topologies and streams their state to the web client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "netsim"
+name = "topolio"
 path = "src/main.rs"
 
 [dependencies]
-netsim-sim = { path = "../sim" }
+topolio-sim = { path = "../sim" }
 serde.workspace = true
 serde_json.workspace = true
 axum = { version = "0.8", features = ["ws"] }

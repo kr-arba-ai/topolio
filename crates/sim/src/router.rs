@@ -944,7 +944,7 @@ impl Router {
 
 pub fn boot_banner() -> String {
     format!(
-        "NetSim {ROUTER_MODEL} router (simulated)\n\
+        "Topolio {ROUTER_MODEL} router (simulated)\n\
          IOS-style command line: interfaces, static routes, ARP, ICMP\n\n\
          {ROUTER_PORT_COUNT} Gigabit Ethernet interfaces\n\n\n\
          Press RETURN to get started!\n\n"

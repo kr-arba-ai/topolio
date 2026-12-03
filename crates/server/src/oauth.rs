@@ -4,14 +4,14 @@
 //! giving it a client id and secret from the provider's developer console:
 //!
 //! ```text
-//! NETSIM_PUBLIC_URL=https://netsim.example.com      (default http://<NETSIM_ADDR>)
-//! NETSIM_OAUTH_GOOGLE_CLIENT_ID=...
-//! NETSIM_OAUTH_GOOGLE_CLIENT_SECRET=...
+//! TOPOLIO_PUBLIC_URL=https://topolio.example.com      (default http://<TOPOLIO_ADDR>)
+//! TOPOLIO_OAUTH_GOOGLE_CLIENT_ID=...
+//! TOPOLIO_OAUTH_GOOGLE_CLIENT_SECRET=...
 //! ```
 //!
 //! The redirect URI to register with the provider is
-//! `<NETSIM_PUBLIC_URL>/api/auth/oauth/<provider>/callback`.
-//! `NETSIM_OAUTH_<ID>_AUTH_URL`, `_TOKEN_URL`, `_USERINFO_URL` and `_SCOPES`
+//! `<TOPOLIO_PUBLIC_URL>/api/auth/oauth/<provider>/callback`.
+//! `TOPOLIO_OAUTH_<ID>_AUTH_URL`, `_TOKEN_URL`, `_USERINFO_URL` and `_SCOPES`
 //! override a provider's endpoints (used by the tests' fake provider).
 //!
 //! The flow, as wired up in `main.rs`:
@@ -141,14 +141,14 @@ pub struct Providers {
 }
 
 impl Providers {
-    /// Reads `NETSIM_OAUTH_*` (see the module docs). `public_url` is where
+    /// Reads `TOPOLIO_OAUTH_*`, or the old `NETSIM_OAUTH_*` (see the module docs). `public_url` is where
     /// browsers reach this server; callbacks are built from it.
     pub fn from_env(public_url: &str) -> Providers {
         let public_url = public_url.trim_end_matches('/');
         let list = PRESETS
             .iter()
             .filter_map(|p| {
-                let var = |key: &str| std::env::var(format!("NETSIM_OAUTH_{}_{key}", p.id.to_uppercase())).ok();
+                let var = |key: &str| crate::env_var(&format!("TOPOLIO_OAUTH_{}_{key}", p.id.to_uppercase())).ok();
                 let client_id = var("CLIENT_ID").filter(|s| !s.is_empty())?;
                 Some(Provider {
                     id: p.id,
@@ -166,7 +166,7 @@ impl Providers {
             .collect();
         // GitHub's API refuses requests without a User-Agent.
         let http = reqwest::Client::builder()
-            .user_agent("NetSim")
+            .user_agent("Topolio")
             .timeout(std::time::Duration::from_secs(15))
             .build()
             .expect("HTTP client");

@@ -279,8 +279,8 @@ fn default_pages() -> Vec<WebPage> {
     vec![
         WebPage {
             name: "index.html".into(),
-            content: "<html>\n<head><title>NetSim Web Server</title></head>\n<body>\n\
-                      <h1>NetSim 웹 서버</h1>\n\
+            content: "<html>\n<head><title>Topolio Web Server</title></head>\n<body>\n\
+                      <h1>Topolio 웹 서버</h1>\n\
                       <p>이 페이지는 토폴로지 안의 가상 서버가 보낸 것입니다.</p>\n\
                       <p><a href=\"helloworld.html\">helloworld.html</a></p>\n\
                       </body>\n</html>\n"
@@ -330,13 +330,13 @@ mod tests {
     fn dns_answers_case_insensitively_and_says_nxdomain() {
         let dns = DnsService {
             enabled: true,
-            records: vec![DnsRecord { name: "www.netsim.lab".into(), address: "10.0.0.5".parse().unwrap() }],
+            records: vec![DnsRecord { name: "www.topolio.lab".into(), address: "10.0.0.5".parse().unwrap() }],
         };
         let q = |name: &str| DnsMessage { id: 7, response: false, name: name.into(), answer: None, rcode: DnsRcode::NoError };
-        assert_eq!(dns.answer(&q("WWW.netsim.lab.")).unwrap().answer, Some("10.0.0.5".parse().unwrap()));
+        assert_eq!(dns.answer(&q("WWW.topolio.lab.")).unwrap().answer, Some("10.0.0.5".parse().unwrap()));
         assert_eq!(dns.answer(&q("nope.lab")).unwrap().rcode, DnsRcode::NxDomain);
         let off = DnsService { enabled: false, ..dns };
-        assert!(off.answer(&q("www.netsim.lab")).is_none());
+        assert!(off.answer(&q("www.topolio.lab")).is_none());
     }
 
     #[test]

@@ -1069,7 +1069,7 @@ pub fn boot_banner(layer3: bool) -> String {
         (SWITCH_MODEL, "layer 2 switch (simulated)\nIOS-style command line: VLANs, MAC learning, STP/RSTP, EtherChannel (LACP)")
     };
     format!(
-        "NetSim {model} {what}\n\n\
+        "Topolio {model} {what}\n\n\
          {FAST_PORT_COUNT} Fast Ethernet interfaces\n\
          {GIGABIT_PORT_COUNT} Gigabit Ethernet interfaces\n\n\n\
          Press RETURN to get started!\n\n"

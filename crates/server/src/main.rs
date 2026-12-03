@@ -1,4 +1,4 @@
-//! NetSim server.
+//! Topolio server.
 //!
 //! * `POST /api/auth/login`, `/api/auth/signup`, `/api/auth/logout`
 //! * `GET  /api/auth/providers`                       configured SNS logins
@@ -13,16 +13,19 @@
 //! * everything else: the built web client (`web/dist`)
 //!
 //! Configuration (environment variables):
-//! * `NETSIM_ADDR`     listen address, default `0.0.0.0:8080` (all interfaces, reachable from outside;
+//! * `TOPOLIO_ADDR`     listen address, default `0.0.0.0:8080` (all interfaces, reachable from outside;
 //!                    use `127.0.0.1:8080` for local-only)
-//! * `NETSIM_WEB_DIR`  built client directory, default `<repo>/web/dist`
-//! * `NETSIM_DATA_DIR` where topologies are saved, default `./data`
-//! * `NETSIM_DB`       SQLite file with accounts and workspaces,
-//!   default `<data dir>/netsim.db` (test accounts user1..user10 / 1234)
-//! * `NETSIM_PUBLIC_URL` address browsers use, for SNS login callbacks,
-//!   default `http://<NETSIM_ADDR>`
-//! * `NETSIM_OAUTH_<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET` turn on an SNS
+//! * `TOPOLIO_WEB_DIR`  built client directory, default `<repo>/web/dist`
+//! * `TOPOLIO_DATA_DIR` where topologies are saved, default `./data`
+//! * `TOPOLIO_DB`       SQLite file with accounts and workspaces,
+//!   default `<data dir>/topolio.db` (test accounts user1..user10 / 1234)
+//! * `TOPOLIO_PUBLIC_URL` address browsers use, for SNS login callbacks,
+//!   default `http://<TOPOLIO_ADDR>`
+//! * `TOPOLIO_OAUTH_<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET` turn on an SNS
 //!   login (GOOGLE, KAKAO, NAVER, GITHUB); see `oauth.rs`
+//!
+//! The old `NETSIM_*` names are still read when the `TOPOLIO_*` one is unset,
+//! and an old `<data dir>/netsim.db` is renamed to `topolio.db` on first start.
 
 mod auth;
 mod db;
@@ -63,15 +66,18 @@ async fn main() {
         )
         .init();
 
-    let addr = std::env::var("NETSIM_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
-    let web_dir = std::env::var("NETSIM_WEB_DIR")
+    let addr = env_var("TOPOLIO_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    let web_dir = env_var("TOPOLIO_WEB_DIR")
         .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist").into());
-    let data_dir = std::env::var("NETSIM_DATA_DIR").unwrap_or_else(|_| "data".into());
-    let db_path = std::env::var("NETSIM_DB").unwrap_or_else(|_| format!("{data_dir}/netsim.db"));
+    let data_dir = env_var("TOPOLIO_DATA_DIR").unwrap_or_else(|_| "data".into());
+    let db_path = env_var("TOPOLIO_DB").unwrap_or_else(|_| {
+        migrate_old_db(std::path::Path::new(&data_dir));
+        format!("{data_dir}/topolio.db")
+    });
 
     let db = SqliteDb::open(std::path::Path::new(&db_path)).expect("cannot open the database");
     let store = Arc::new(store::FileStore::new(data_dir));
-    let public_url = std::env::var("NETSIM_PUBLIC_URL").unwrap_or_else(|_| format!("http://{}", addr.replace("0.0.0.0", "127.0.0.1")));
+    let public_url = env_var("TOPOLIO_PUBLIC_URL").unwrap_or_else(|_| format!("http://{}", addr.replace("0.0.0.0", "127.0.0.1")));
     let oauth = oauth::Providers::from_env(&public_url);
     for p in oauth.list() {
         tracing::info!("SNS login enabled: {} ({public_url}/api/auth/oauth/{}/callback)", p.name, p.id);
@@ -97,8 +103,36 @@ async fn main() {
         .with_state(app);
 
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("cannot bind address");
-    tracing::info!("NetSim listening on http://{addr} (client from {web_dir}, database {db_path})");
+    tracing::info!("Topolio listening on http://{addr} (client from {web_dir}, database {db_path})");
     axum::serve(listener, router).await.expect("server error");
+}
+
+/// `TOPOLIO_<name>`, falling back to the pre-rename `NETSIM_<name>`.
+pub(crate) fn env_var(name: &str) -> Result<String, std::env::VarError> {
+    std::env::var(name).or_else(|e| match name.strip_prefix("TOPOLIO_") {
+        Some(rest) => std::env::var(format!("NETSIM_{rest}")),
+        None => Err(e),
+    })
+}
+
+/// Renames `netsim.db` (and its `-wal` / `-shm` files) from before the
+/// rename to `topolio.db`, unless a `topolio.db` already exists.
+fn migrate_old_db(data_dir: &std::path::Path) {
+    let new = data_dir.join("topolio.db");
+    let old = data_dir.join("netsim.db");
+    if new.exists() || !old.exists() {
+        return;
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let from = data_dir.join(format!("netsim.db{suffix}"));
+        let to = data_dir.join(format!("topolio.db{suffix}"));
+        if from.exists() {
+            match std::fs::rename(&from, &to) {
+                Ok(()) => tracing::info!("renamed {} to {}", from.display(), to.display()),
+                Err(e) => tracing::warn!("cannot rename {}: {e}", from.display()),
+            }
+        }
+    }
 }
 
 // ----- errors ---------------------------------------------------------------
@@ -188,7 +222,7 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
     if let Some(token) = auth::session_token(&headers) {
         let _ = app.db.delete_session(&token);
     }
-    ([(header::SET_COOKIE, auth::logout_cookie())], StatusCode::NO_CONTENT).into_response()
+    ([(header::SET_COOKIE, auth::logout_cookie()), (header::SET_COOKIE, auth::logout_old_cookie())], StatusCode::NO_CONTENT).into_response()
 }
 
 async fn me(State(app): State<App>, headers: HeaderMap) -> Response {
@@ -401,7 +435,7 @@ async fn open_topology(
         workspace: key.workspace.to_string(),
         workspace_name: workspace.name,
         topology: key.topology.to_string(),
-        link_delay_ms: netsim_sim::LINK_DELAY_MS,
+        link_delay_ms: topolio_sim::LINK_DELAY_MS,
     };
     let sessions = app.sessions.clone();
     // The topology is loaded when the first tab connects and unloaded some

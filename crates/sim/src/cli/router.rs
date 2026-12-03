@@ -255,7 +255,7 @@ impl IosDevice for Router {
             return self.asa_show_version();
         }
         format!(
-            "NetSim IOS-style Software, {ROUTER_MODEL} (simulated)\n\
+            "Topolio IOS-style Software, {ROUTER_MODEL} (simulated)\n\
              Build: static routing, OSPF, RIP, NAT/PAT, ACL, GRE tunnels, IPsec VPN, zone-based firewall, DHCP server\n\n\
              {} uptime is 0 minutes\n\
              {ROUTER_MODEL} processor with 512K bytes of memory.\n\

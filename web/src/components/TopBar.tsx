@@ -21,7 +21,7 @@ export function TopBar() {
     <header className="topbar">
       <Link to="/workspaces" className="brand" title="작업공간 목록">
         <Icon name="hub" size={22} />
-        <span>NetSim</span>
+        <span>Topolio</span>
       </Link>
       <nav className="crumbs">
         <Link to="/workspaces" className="crumb-link">

@@ -730,7 +730,7 @@ impl Ipv4Packet {
                         Layer::new("HTTP")
                             .field("Request", format!("{method} {path} HTTP/1.0"))
                             .field("Host", host)
-                            .field("User-Agent", "NetSim Browser")
+                            .field("User-Agent", "Topolio Browser")
                             .field("Connection", "close"),
                     ),
                     Some(HttpMessage::Response { status, reason, body }) => layers.push(

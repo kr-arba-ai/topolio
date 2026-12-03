@@ -972,5 +972,5 @@ Press Ctrl+C to stop a running ping or tracert.\n\n";
 
 pub fn boot_banner(server: bool) -> String {
     let what = if server { "Server" } else { "PC" };
-    format!("NetSim {what} Command Line 1.0\nType help to list the available commands.\n\n")
+    format!("Topolio {what} Command Line 1.0\nType help to list the available commands.\n\n")
 }

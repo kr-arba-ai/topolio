@@ -1,4 +1,4 @@
-# A tiny fake OAuth 2.0 provider for testing NetSim's SNS login flow.
+# A tiny fake OAuth 2.0 provider for testing Topolio's SNS login flow.
 import base64, hashlib, json, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs, urlencode

@@ -1,7 +1,7 @@
 //! Puts the ready-made practice labs into user1's workspaces.
 //!
 //! ```text
-//! cargo run -p netsim-server --example install_labs -- [data dir] [user]
+//! cargo run -p topolio-server --example install_labs -- [data dir] [user]
 //! ```
 //!
 //! Each lab gets a workspace with a fixed id (`wlab-...`), so running it
@@ -9,8 +9,8 @@
 //! `default.json.bak`). Stop the server first: it keeps open topologies in
 //! memory and would save over the new files.
 
-use netsim_sim::lab;
-use netsim_sim::Topology;
+use topolio_sim::lab;
+use topolio_sim::Topology;
 use rusqlite::{params, Connection};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -51,7 +51,12 @@ fn main() {
     // `ONLY=wlab-rt` installs just the labs whose id starts with it.
     let only = std::env::var("ONLY").unwrap_or_default();
 
-    let db = Connection::open(Path::new(&data_dir).join("netsim.db")).expect("open netsim.db");
+    let db = {
+        // Before the server's first start under the new name the file is still netsim.db.
+        let dir = Path::new(&data_dir);
+        let path = if !dir.join("topolio.db").exists() && dir.join("netsim.db").exists() { dir.join("netsim.db") } else { dir.join("topolio.db") };
+        Connection::open(&path).expect("open the database")
+    };
     let exists: bool = db
         .query_row("SELECT COUNT(*) FROM users WHERE username = ?1", params![owner], |r| r.get::<_, i64>(0))
         .map(|n| n > 0)

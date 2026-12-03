@@ -262,10 +262,10 @@ fn mib(suffix: &[u32]) -> Oid {
 fn mib_view(node: &Node, now: u64) -> Vec<(Oid, SnmpValue)> {
     let Some(shell) = node.ios_shell() else { return Vec::new() };
     let (descr, object_id, forwarding) = match node.kind() {
-        crate::DeviceKind::Firewall => ("NetSim Firewall NF-5500, Software Version 1.0", "1.3.6.1.4.1.65500.1.3", 1),
-        crate::DeviceKind::Router => ("NetSim IOS Software, NR-2900 Router, Version 1.0", "1.3.6.1.4.1.65500.1.1", 1),
-        crate::DeviceKind::L3Switch => ("NetSim IOS Software, NS-3600 Multilayer Switch, Version 1.0", "1.3.6.1.4.1.65500.1.4", 1),
-        _ => ("NetSim IOS Software, NS-2900 Switch, Version 1.0", "1.3.6.1.4.1.65500.1.2", 2),
+        crate::DeviceKind::Firewall => ("Topolio Firewall NF-5500, Software Version 1.0", "1.3.6.1.4.1.65500.1.3", 1),
+        crate::DeviceKind::Router => ("Topolio IOS Software, NR-2900 Router, Version 1.0", "1.3.6.1.4.1.65500.1.1", 1),
+        crate::DeviceKind::L3Switch => ("Topolio IOS Software, NS-3600 Multilayer Switch, Version 1.0", "1.3.6.1.4.1.65500.1.4", 1),
+        _ => ("Topolio IOS Software, NS-2900 Switch, Version 1.0", "1.3.6.1.4.1.65500.1.2", 2),
     };
     let snmp = &shell.mgmt.snmp;
     let mut view: Vec<(Oid, SnmpValue)> = vec![
@@ -480,9 +480,9 @@ pub fn show_snmp(shell: &crate::cli::IosShell) -> String {
     let snmp = &shell.mgmt.snmp;
     let mut out = String::new();
     if let Some(c) = &snmp.contact {
-        let _ = writeln!(out, "Chassis: NETSIM0001\nContact: {c}");
+        let _ = writeln!(out, "Chassis: TOPOLIO0001\nContact: {c}");
     } else {
-        out.push_str("Chassis: NETSIM0001\n");
+        out.push_str("Chassis: TOPOLIO0001\n");
     }
     if let Some(l) = &snmp.location {
         let _ = writeln!(out, "Location: {l}");

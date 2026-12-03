@@ -1035,7 +1035,7 @@ fn proto_of(pkt: &Ipv4Packet) -> &'static str {
 
 pub fn boot_banner() -> String {
     format!(
-        "NetSim {FIREWALL_MODEL} firewall appliance (simulated)\n\
+        "Topolio {FIREWALL_MODEL} firewall appliance (simulated)\n\
          Security levels, stateful inspection, access lists, object NAT, DHCP server\n\n\
          {FIREWALL_PORT_COUNT} Gigabit Ethernet interfaces (GigabitEthernet1/1-1/{FIREWALL_PORT_COUNT}), all shut down\n\n\
          Type help or '?' for a list of available commands.\n\n"

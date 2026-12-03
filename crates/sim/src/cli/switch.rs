@@ -409,7 +409,7 @@ impl IosDevice for Switch {
             (SWITCH_MODEL, "VLANs, 802.1Q trunks, MAC learning, STP/RSTP, EtherChannel (LACP)")
         };
         format!(
-            "NetSim IOS-style Software, {model} (simulated)\n\
+            "Topolio IOS-style Software, {model} (simulated)\n\
              Build: {build}\n\n\
              {} uptime is 0 minutes\n\
              Base ethernet MAC Address: {}\n\

@@ -90,7 +90,7 @@ export function WebBrowser({ device }: { device: DeviceView }) {
           spellCheck={false}
           autoComplete="off"
           aria-label="주소"
-          placeholder="http://www.netsim.lab 또는 http://192.168.1.20"
+          placeholder="http://www.topolio.lab 또는 http://192.168.1.20"
         />
         <button type="submit" className="btn primary" disabled={loading}>
           이동

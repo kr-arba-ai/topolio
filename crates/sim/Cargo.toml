@@ -1,5 +1,5 @@
 [package]
-name = "netsim-sim"
+name = "topolio-sim"
 description = "Network simulation engine: devices, links, packets and the IOS-style CLI"
 version.workspace = true
 edition.workspace = true

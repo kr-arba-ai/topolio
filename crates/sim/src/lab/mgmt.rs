@@ -49,7 +49,7 @@ pub fn remote_access_lab() -> Topology {
             "enable secret class",
             "username admin privilege 15 secret cisco123",
             "username user secret user123",
-            "ip domain-name netsim.lab",
+            "ip domain-name topolio.lab",
             "crypto key generate rsa modulus 2048",
             "ip ssh version 2",
             "access-list 10 permit 192.168.1.10",
@@ -141,7 +141,7 @@ pub fn snmp_syslog_lab() -> Topology {
             "snmp-server community public RO",
             "snmp-server community private RW",
             "snmp-server location Seoul-Lab-Rack1",
-            "snmp-server contact netadmin@netsim.lab",
+            "snmp-server contact netadmin@topolio.lab",
         ],
     );
     let sw = add_switch(
@@ -311,7 +311,7 @@ mod tests {
         config.extend_from_slice(&[
             "username admin password fwpass privilege 15",
             "aaa authentication ssh console LOCAL",
-            "domain-name netsim.lab",
+            "domain-name topolio.lab",
             "crypto key generate rsa modulus 2048",
             "ssh 192.168.1.0 255.255.255.0 inside",
         ]);

@@ -91,12 +91,12 @@ fn only(dns: Option<DnsService>, dhcp: Option<DhcpService>, http: Option<HttpSer
 
 fn dns_service(with_www: bool) -> DnsService {
     let mut records = vec![
-        DnsRecord { name: "router.netsim.lab".into(), address: ip(GATEWAY) },
-        DnsRecord { name: "dns.netsim.lab".into(), address: ip(DNS_IP) },
-        DnsRecord { name: "pc0.netsim.lab".into(), address: ip("192.168.1.101") },
+        DnsRecord { name: "router.topolio.lab".into(), address: ip(GATEWAY) },
+        DnsRecord { name: "dns.topolio.lab".into(), address: ip(DNS_IP) },
+        DnsRecord { name: "pc0.topolio.lab".into(), address: ip("192.168.1.101") },
     ];
     if with_www {
-        records.insert(0, DnsRecord { name: "www.netsim.lab".into(), address: ip(WEB_IP) });
+        records.insert(0, DnsRecord { name: "www.topolio.lab".into(), address: ip(WEB_IP) });
     }
     DnsService { enabled: true, records }
 }
@@ -117,7 +117,7 @@ fn dhcp_service() -> DhcpService {
 }
 
 fn web_service() -> HttpService {
-    let index = "<html>\n<head><title>NetSim 실습 웹 서버</title></head>\n<body>\n\
+    let index = "<html>\n<head><title>Topolio 실습 웹 서버</title></head>\n<body>\n\
                  <h1>환영합니다!</h1>\n\
                  <p>이 페이지는 토폴로지 안의 <b>WEB-Server (192.168.1.20)</b>가 HTTP로 보낸 것입니다.</p>\n\
                  <ul>\n<li><a href=\"about.html\">about.html</a> - 다른 페이지로 이동</li>\n\
@@ -160,12 +160,12 @@ pub fn server_dns_lab() -> Topology {
             "PC0 192.168.1.101 (DNS 서버 192.168.1.10) · DNS-Server 192.168.1.10 · R1 192.168.1.1",
             "",
             "1. 패킷 캡처를 켜고 필터에서 DNS만 남겨 두세요.",
-            "2. PC0 명령 프롬프트: nslookup router.netsim.lab → Address: 192.168.1.1",
-            "3. ping router.netsim.lab → \"Pinging router.netsim.lab [192.168.1.1]\" 후 응답",
-            "4. nslookup nothing.netsim.lab → Non-existent domain (NXDOMAIN 응답)",
-            "5. DNS-Server 더블클릭 → 서비스 탭 → DNS: 이름 web.netsim.lab, 주소 192.168.1.50 추가",
-            "   → PC0에서 nslookup web.netsim.lab 으로 확인",
-            "6. DNS 서비스를 끄고 nslookup router.netsim.lab → DNS request timed out",
+            "2. PC0 명령 프롬프트: nslookup router.topolio.lab → Address: 192.168.1.1",
+            "3. ping router.topolio.lab → \"Pinging router.topolio.lab [192.168.1.1]\" 후 응답",
+            "4. nslookup nothing.topolio.lab → Non-existent domain (NXDOMAIN 응답)",
+            "5. DNS-Server 더블클릭 → 서비스 탭 → DNS: 이름 web.topolio.lab, 주소 192.168.1.50 추가",
+            "   → PC0에서 nslookup web.topolio.lab 으로 확인",
+            "6. DNS 서비스를 끄고 nslookup router.topolio.lab → DNS request timed out",
         ],
     );
     t
@@ -209,15 +209,15 @@ pub fn server_web_lab() -> Topology {
         &mut t,
         &[
             "서버 실습 3 - 웹 서버(HTTP) + DNS",
-            "PC0 192.168.1.101 · DNS-Server 192.168.1.10 (www.netsim.lab → .20) · WEB-Server 192.168.1.20",
+            "PC0 192.168.1.101 · DNS-Server 192.168.1.10 (www.topolio.lab → .20) · WEB-Server 192.168.1.20",
             "",
             "1. 패킷 캡처를 켜고 DNS, TCP, HTTP만 남겨 두세요.",
             "2. PC0 → 웹 브라우저 탭 → http://192.168.1.20 → 환영 페이지 (TCP 3-way 핸드셰이크 → GET → 200 OK)",
-            "3. http://www.netsim.lab → DNS로 이름을 찾은 다음 같은 페이지",
+            "3. http://www.topolio.lab → DNS로 이름을 찾은 다음 같은 페이지",
             "4. 페이지의 about.html 링크 클릭 → 다른 페이지, missing.html → 404 Not Found",
             "5. WEB-Server 서비스 탭 → HTTP → index.html 내용을 고치고 저장 → 브라우저 새로고침",
             "6. HTTP 서비스를 끄고 새로고침 → 연결 거부(RST)",
-            "7. PC0 명령 프롬프트: nslookup www.netsim.lab → 192.168.1.20",
+            "7. PC0 명령 프롬프트: nslookup www.topolio.lab → 192.168.1.20",
         ],
     );
     t
@@ -264,8 +264,8 @@ pub fn server_all_lab() -> Topology {
             "PC0은 DHCP로 주소, 게이트웨이, DNS 서버를 모두 받아요.",
             "",
             "1. PC0 IP 설정 → DHCP 요청 성공 (192.168.1.100, DNS 192.168.1.10)",
-            "2. PC0 웹 브라우저 → http://www.netsim.lab → DHCP로 받은 DNS로 이름을 찾고 페이지 표시",
-            "3. PC0 명령 프롬프트: nslookup www.netsim.lab, ping router.netsim.lab",
+            "2. PC0 웹 브라우저 → http://www.topolio.lab → DHCP로 받은 DNS로 이름을 찾고 페이지 표시",
+            "3. PC0 명령 프롬프트: nslookup www.topolio.lab, ping router.topolio.lab",
             "4. R1 CLI: show clock, show ntp status → NTP-Server(192.168.1.40)와 동기화",
             "5. 패킷 캡처 필터에서 DHCP, DNS, TCP, HTTP, NTP를 하나씩 켜 보며 흐름을 확인하세요.",
         ],
@@ -318,12 +318,12 @@ mod tests {
         let mut t = server_dns_lab();
         run_for(&mut t, 3000);
         let pc = id(&t, "PC0");
-        let out = console(&mut t, pc, "nslookup router.netsim.lab", 8000);
+        let out = console(&mut t, pc, "nslookup router.topolio.lab", 8000);
         assert!(out.contains("Address:  192.168.1.1\n\n"), "{out}");
-        let out = console(&mut t, pc, "nslookup nothing.netsim.lab", 8000);
+        let out = console(&mut t, pc, "nslookup nothing.topolio.lab", 8000);
         assert!(out.contains("Non-existent domain"), "{out}");
-        let out = console(&mut t, pc, "ping -n 2 router.netsim.lab", 12000);
-        assert!(out.contains("Pinging router.netsim.lab [192.168.1.1]"), "{out}");
+        let out = console(&mut t, pc, "ping -n 2 router.topolio.lab", 12000);
+        assert!(out.contains("Pinging router.topolio.lab [192.168.1.1]"), "{out}");
         assert!(out.contains("Received = 2"), "{out}");
     }
 
@@ -354,11 +354,11 @@ mod tests {
         let page = browse(&mut t, pc, "http://192.168.1.20");
         assert_eq!(page.status, Some(200), "{page:?}");
         assert!(page.body.unwrap().contains("환영합니다"));
-        let page = browse(&mut t, pc, "www.netsim.lab/about.html");
+        let page = browse(&mut t, pc, "www.topolio.lab/about.html");
         assert_eq!(page.status, Some(200), "{page:?}");
         assert!(page.body.unwrap().contains("About"));
-        assert_eq!(browse(&mut t, pc, "http://www.netsim.lab/nope.html").status, Some(404));
-        assert!(browse(&mut t, pc, "http://nothing.netsim.lab").error.unwrap().contains("Non-existent"));
+        assert_eq!(browse(&mut t, pc, "http://www.topolio.lab/nope.html").status, Some(404));
+        assert!(browse(&mut t, pc, "http://nothing.topolio.lab").error.unwrap().contains("Non-existent"));
 
         // Turn the web service off: the connection is refused.
         let web = id(&t, "WEB-Server");
@@ -402,7 +402,7 @@ mod tests {
         let mut t = server_all_lab();
         run_for(&mut t, 10_000);
         let pc = id(&t, "PC0");
-        let page = browse(&mut t, pc, "www.netsim.lab");
+        let page = browse(&mut t, pc, "www.topolio.lab");
         assert_eq!(page.status, Some(200), "{page:?}");
     }
 }

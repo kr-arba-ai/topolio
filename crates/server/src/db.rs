@@ -421,8 +421,8 @@ mod tests {
 
     #[test]
     fn test_accounts_sessions_and_workspaces() {
-        let dir = std::env::temp_dir().join(format!("netsim-db-test-{}", random_token()));
-        let db = SqliteDb::open(&dir.join("netsim.db")).unwrap();
+        let dir = std::env::temp_dir().join(format!("topolio-db-test-{}", random_token()));
+        let db = SqliteDb::open(&dir.join("topolio.db")).unwrap();
 
         assert!(db.check_login("user3", "1234").unwrap().is_some());
         assert!(db.check_login("user3", "wrong").unwrap().is_none());
@@ -481,7 +481,7 @@ mod tests {
 
         // Reopening keeps the data and does not seed twice.
         drop(db);
-        let db = SqliteDb::open(&dir.join("netsim.db")).unwrap();
+        let db = SqliteDb::open(&dir.join("topolio.db")).unwrap();
         assert!(db.check_login("newbie", "pw12").unwrap().is_some());
         let _ = std::fs::remove_dir_all(dir);
     }

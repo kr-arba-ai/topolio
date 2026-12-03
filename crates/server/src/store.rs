@@ -5,7 +5,7 @@
 //! implementation can replace it later without touching the rest.
 
 use crate::domain::{Slug, TopologyKey, WorkspaceId};
-use netsim_sim::Topology;
+use topolio_sim::Topology;
 use serde::Serialize;
 use std::io;
 use std::path::PathBuf;

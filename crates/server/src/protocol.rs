@@ -2,9 +2,9 @@
 //! The TypeScript mirror lives in `web/src/api/protocol.ts`.
 
 use crate::domain::User;
-use netsim_sim::pc::{BrowserPage, SnmpRequest, SnmpResult};
-use netsim_sim::services::Services;
-use netsim_sim::{CableChoice, DeviceId, DeviceKind, Endpoint, LinkId, NoteId, PacketEvent, TopologyView};
+use topolio_sim::pc::{BrowserPage, SnmpRequest, SnmpResult};
+use topolio_sim::services::Services;
+use topolio_sim::{CableChoice, DeviceId, DeviceKind, Endpoint, LinkId, NoteId, PacketEvent, TopologyView};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -62,7 +62,7 @@ pub enum ClientMsg {
     AddNote { x: f64, y: f64, w: f64, h: f64, text: String },
     NoteText { id: NoteId, text: String },
     NoteFrame { id: NoteId, x: f64, y: f64, w: f64, h: f64 },
-    /// One of the note colours (`netsim_sim::note::NOTE_COLORS`).
+    /// One of the note colours (`topolio_sim::note::NOTE_COLORS`).
     NoteColor { id: NoteId, color: String },
     DeleteNote { id: NoteId },
     /// Packet capture on or off for this tab. Off (the default until the

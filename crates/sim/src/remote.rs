@@ -18,8 +18,8 @@
 use crate::events::{Layer, PacketKind};
 
 /// SSH identification string both sides send first.
-pub const SSH_SERVER_VERSION: &str = "SSH-2.0-NetSim_SSH_1.0";
-pub const SSH_CLIENT_VERSION: &str = "SSH-2.0-NetSim_PC_SSH_1.0";
+pub const SSH_SERVER_VERSION: &str = "SSH-2.0-Topolio_SSH_1.0";
+pub const SSH_CLIENT_VERSION: &str = "SSH-2.0-Topolio_PC_SSH_1.0";
 
 /// Terminal traffic inside a session.
 #[derive(Clone, Debug, PartialEq, Eq)]

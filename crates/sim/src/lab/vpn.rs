@@ -73,8 +73,8 @@ fn two_sites(t: &mut Topology, r1_extra: &[&str], r2_extra: &[&str]) -> (DeviceI
 /// IKE phase 1 policy and key, the same on both sites (`peer` differs).
 fn isakmp_lines(peer: &'static str) -> Vec<&'static str> {
     let key: &'static str = match peer {
-        "198.51.100.1" => "crypto isakmp key netsim123 address 198.51.100.1",
-        _ => "crypto isakmp key netsim123 address 203.0.113.1",
+        "198.51.100.1" => "crypto isakmp key topolio123 address 198.51.100.1",
+        _ => "crypto isakmp key topolio123 address 203.0.113.1",
     };
     vec![
         "crypto isakmp policy 10",
@@ -171,7 +171,7 @@ pub fn ipsec_vpn_lab() -> Topology {
         264.0,
         &[
             "IPsec 사이트 간 VPN 실습 (crypto map)",
-            "R1·R2 설정: isakmp policy 10 (aes 256 / sha256 / pre-share / group 14), key netsim123, transform-set TS (esp-aes 256 esp-sha-hmac),",
+            "R1·R2 설정: isakmp policy 10 (aes 256 / sha256 / pre-share / group 14), key topolio123, transform-set TS (esp-aes 256 esp-sha-hmac),",
             "ACL VPN-TRAFFIC(서로 거울상), crypto map VPN-MAP → g0/1. ISP는 사설망 경로를 몰라서 VPN 없이는 통신이 안 돼요.",
             "",
             "1. 패킷 캡처를 켜고 PC1에서 ping 192.168.2.10 → 처음 한두 개는 시간 초과(IKE 협상 중 DROP), 이후 성공",
@@ -179,7 +179,7 @@ pub fn ipsec_vpn_lab() -> Topology {
             "   ESP 상세: SPI, 순번, Encrypted data. ISP 구간에는 192.168.x 주소가 안 보여요 (바깥 IP는 203.0.113.1 ↔ 198.51.100.1)",
             "3. R1: show crypto isakmp sa (QM_IDLE ACTIVE), show crypto ipsec sa (#pkts encaps/decaps 증가), show crypto map, show crypto session",
             "4. 키 불일치: R2 conf t → crypto isakmp key wrong123 address 203.0.113.1 → R1·R2 clear crypto isakmp, clear crypto sa → ping",
-            "   → R2 콘솔 %CRYPTO-4-IKMP_BAD_MESSAGE, R1 은 실패 로그. 다시 netsim123 으로 고치면 복구",
+            "   → R2 콘솔 %CRYPTO-4-IKMP_BAD_MESSAGE, R1 은 실패 로그. 다시 topolio123 으로 고치면 복구",
             "5. 정책 불일치: R2 crypto isakmp policy 10 → hash md5 → clear 후 ping → NO_PROPOSAL_CHOSEN. hash sha256 으로 복구",
             "6. ACL 거울상 실험: R2 ip access-list extended VPN-TRAFFIC 의 줄을 192.168.2.0 → 192.168.3.0 으로 바꾸면 2단계에서 거절 (proxy identities)",
             "7. transform-set 불일치: R2 crypto ipsec transform-set TS esp-3des esp-sha-hmac → clear crypto sa → ping → IPSEC_PROPOSAL_REJECTED",
@@ -518,7 +518,7 @@ mod tests {
         let mut t = ipsec_vpn_lab();
         run_for(&mut t, 3000);
         let r2 = id(&t, "R2");
-        for line in ["conf t", "no crypto isakmp key netsim123 address 203.0.113.1", "crypto isakmp key wrongkey address 203.0.113.1", "end"] {
+        for line in ["conf t", "no crypto isakmp key topolio123 address 203.0.113.1", "crypto isakmp key wrongkey address 203.0.113.1", "end"] {
             t.console_input(r2, line);
         }
         let pc1 = id(&t, "PC1");

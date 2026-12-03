@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { readStored } from '../lib/storage';
 import type { ConnectionStatus } from '../api/connection';
 import { useSettings } from './settings';
 import { isHost } from '../lib/devices';
@@ -111,7 +112,7 @@ export const KNOWN_PACKET_KINDS = ['ARP', 'ICMP', 'DHCP', 'STP', 'LACP', 'HSRP',
 
 const savedPref = <T,>(key: string, fallback: T): T => {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = readStored(key);
     return raw === null ? fallback : (JSON.parse(raw) as T);
   } catch {
     return fallback;
@@ -210,7 +211,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   editNoteRequest: null,
 
   events: [],
-  hiddenKinds: savedPref<string[]>('netsim.hiddenKinds', []),
+  hiddenKinds: savedPref<string[]>('topolio.hiddenKinds', []),
   selectedEventId: null,
 
   consoles: {},
@@ -365,12 +366,12 @@ export const useEditor = create<EditorState>()((set, get) => ({
   toggleKind: (kind) => {
     const hidden = get().hiddenKinds;
     const hiddenKinds = hidden.includes(kind) ? hidden.filter((k) => k !== kind) : [...hidden, kind];
-    savePref('netsim.hiddenKinds', hiddenKinds);
+    savePref('topolio.hiddenKinds', hiddenKinds);
     set({ hiddenKinds });
   },
 
   showAllKinds: () => {
-    savePref('netsim.hiddenKinds', []);
+    savePref('topolio.hiddenKinds', []);
     set({ hiddenKinds: [] });
   },
 

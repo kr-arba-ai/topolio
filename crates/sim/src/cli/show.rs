@@ -46,7 +46,7 @@ pub fn interfaces(ports: &[Interface], only: Option<usize>) -> String {
             ("Fast Ethernet", 100_000, 100)
         };
         let _ = writeln!(out, "{} is {}", ifc.name, state);
-        let _ = writeln!(out, "  Hardware is NetSim {hardware}, address is {} (bia {})", ifc.mac, ifc.mac);
+        let _ = writeln!(out, "  Hardware is Topolio {hardware}, address is {} (bia {})", ifc.mac, ifc.mac);
         if let Some(d) = &ifc.description {
             let _ = writeln!(out, "  Description: {d}");
         }

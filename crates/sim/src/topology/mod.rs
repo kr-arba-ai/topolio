@@ -183,10 +183,6 @@ pub struct Topology {
     next_mac: u64,
     #[serde(default = "first_id")]
     pub(crate) next_note_id: crate::note::NoteId,
-    /// The workspace's answer key (`검증값`), saved with the document.
-    /// Not part of undo/redo.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answer_key: Option<crate::grade::AnswerKey>,
     #[serde(skip)]
     rt: Runtime,
 }
@@ -211,7 +207,6 @@ impl Topology {
             next_link_id: 1,
             next_mac: 0,
             next_note_id: 1,
-            answer_key: None,
             rt: Runtime::default(),
         }
     }

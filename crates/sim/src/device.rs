@@ -212,15 +212,6 @@ impl Node {
         }
     }
 
-    /// `show running-config` of routers, switches and firewalls; PCs have none.
-    pub fn running_config(&self) -> Option<String> {
-        match self {
-            Node::Router(r) => Some(crate::cli::running_config_text(r)),
-            Node::Switch(s) => Some(crate::cli::running_config_text(s)),
-            Node::Pc(_) => None,
-        }
-    }
-
     /// Configured hostname; PCs have none and show their canvas name.
     pub fn hostname(&self) -> Option<&str> {
         match self {

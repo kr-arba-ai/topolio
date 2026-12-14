@@ -1,6 +1,6 @@
 # Topolio 상세 레퍼런스
 
-> 프로젝트 소개와 빠른 시작은 [README](../README.md)에 있습니다. 이 문서는 설정값, 계정·SNS 로그인, 실습 검증, 장비별 명령어를 자세히 적은 레퍼런스입니다.
+> 프로젝트 소개와 빠른 시작은 [README](../README.md)에 있습니다. 이 문서는 설정값, 계정·SNS 로그인, 장비별 명령어를 자세히 적은 레퍼런스입니다.
 > ACL, 포트 보안, 존 기반 방화벽, NF-5500 방화벽 장비, GRE·IPsec VPN, Telnet/SSH, SNMP, Syslog의 명령어는 각 소스 파일 맨 위 주석(`crates/sim/src/acl.rs`, `portsec.rs`, `firewall.rs`, `asa.rs`, `tunnel.rs`, `crypto.rs`, `mgmt.rs`, `snmp.rs`, `syslog.rs`)에 정리되어 있습니다.
 
 패킷 트레이서 스타일의 웹 네트워크 시뮬레이터입니다. 시뮬레이션은 전부 Rust 서버에서 돌고,
@@ -57,21 +57,6 @@ cargo run --release
 - 시뮬레이션은 누군가 편집 화면을 열 때만 돌아갑니다. 마지막 탭이 닫히고 30초가 지나면
   저장 후 메모리에서 내립니다.
 
-### 실습 검증 (검증값)
-
-편집 화면의 설정(톱니바퀴) 메뉴 아래쪽 "실습 검증"에 버튼이 세 개 있습니다.
-
-- **검증값 등록**: 완성된 토폴로지 문서 JSON과 해설을 입력해 저장합니다. 토폴로지 문서 안의
-  `answer_key` 필드(`reference`, `explanation`, `updated_at`)로 함께 저장되므로 작업공간을 복사하면 같이 따라갑니다.
-  "현재 문서로 채우기"로 지금 캔버스를 정답으로 넣을 수 있습니다.
-- **검증**: 현재 토폴로지를 정답과 비교하고, 결과와 해설을 함께 보여 주는 창(드래그 이동, X로 닫기)을 엽니다.
-- **현재 문서 JSON 보기**: 지금 문서 JSON을 보고 복사·다운로드합니다.
-
-장비는 id·캔버스 이름·hostname·만든 순서가 아니라 **케이블 연결 구조**로 정답과 맞춥니다(`crates/sim/src/grade.rs`).
-포트도 케이블 기준으로 대응시키므로 다른 포트 번호로 연결해도 설정이 그 케이블 포트에 있으면 맞습니다.
-비교는 `show running-config`(PC·서버는 IP 설정과 서비스) 기준이고 hostname은 비교하지 않습니다.
-API: `GET /api/workspaces/{ws}/topologies/{id}/document`, `GET|PUT|DELETE .../answer-key`, `POST .../check`.
-
 테스트: `cargo test` (엔진: CLI 파서, 라우터 ping·정적 라우팅, 스위치를 거친 PC ping, 스패닝 트리, tracert 등)
 
 ## 구조
@@ -94,7 +79,6 @@ crates/sim      시뮬레이션 엔진 (네트워크/HTTP를 모르는 순수 Ru
                     router·switch: 장비별 명령
   topology/       장치·케이블·시뮬레이션 시계·이벤트 큐·콘솔 기록 (mod.rs), 링크 상태(links.rs), 시나리오 테스트(tests.rs)
   lab/            실습 토폴로지 (lab.rs + servers.rs, routing.rs)
-  grade.rs        실습 검증: 연결 구조로 장비·포트를 맞춘 뒤 설정 비교 (검증값 = answer_key)
   view.rs         클라이언트로 보내는 읽기 전용 스냅샷
 crates/server   axum 서버
   domain.rs       사용자 → 워크스페이스 → 토폴로지 식별자

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ICON_SETS } from './icons/DeviceIcon';
 import { GRID_SIZES, useSettings } from '../store/settings';
-import { AnswerKeyMenu } from './AnswerKey';
 import { Icon } from './Icon';
 
 /**
@@ -39,12 +38,12 @@ export function SettingsButton() {
       >
         <Icon name="settings" size={22} />
       </button>
-      {open && <SettingsPanel onClose={() => setOpen(false)} />}
+      {open && <SettingsPanel />}
     </div>
   );
 }
 
-function SettingsPanel({ onClose }: { onClose: () => void }) {
+function SettingsPanel() {
   const s = useSettings();
 
   return (
@@ -128,8 +127,6 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
       <button className="btn btn-quiet" onClick={s.reset}>
         기본값으로
       </button>
-
-      <AnswerKeyMenu onPick={onClose} />
     </div>
   );
 }

@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Connection, topologySocketUrl } from '../api/connection';
 import { api, ApiError } from '../api/rest';
-import { AnswerKeyLayer, useAnswerUi } from '../components/AnswerKey';
 import { Canvas } from '../components/Canvas';
 import { ConsoleWindows } from '../components/ConsoleWindow';
 import { EventPanel } from '../components/EventPanel';
@@ -36,8 +35,6 @@ export function EditorPage() {
     const { receive, setStatus } = useEditor.getState();
     const conn = new Connection(topologySocketUrl(workspace, topology), receive, setStatus);
     useEditor.getState().clearEvents();
-    useAnswerUi.setState({ dialog: null });
-    useAnswerUi.getState().closeCheck();
     useEditor.setState({
       send: (msg) => {
         if (!conn.send(msg)) useEditor.getState().showToast('서버에 연결되어 있지 않습니다.');
@@ -89,7 +86,6 @@ export function EditorPage() {
         <EventPanel />
       </main>
       <ConsoleWindows />
-      <AnswerKeyLayer />
       <Toast />
     </div>
   );

@@ -18,7 +18,6 @@ pub mod device;
 pub mod dhcp;
 pub mod events;
 pub mod firewall;
-pub mod grade;
 pub mod hsrp;
 pub mod interface;
 pub mod lab;

@@ -15,45 +15,6 @@ export interface Workspace {
   created_at: number;
 }
 
-/** The answer key (검증값) stored in a topology document. */
-export interface AnswerKey {
-  /** The solved topology document. */
-  reference: unknown;
-  explanation: string;
-  /** Unix seconds. */
-  updated_at: number;
-}
-
-/** One graded setting. Only `expected`: missing; only `actual`: should not be there. */
-export interface GradeItem {
-  scope: string;
-  expected: string | null;
-  actual: string | null;
-  ok: boolean;
-}
-
-export interface DeviceGrade {
-  reference: string;
-  current: string;
-  kind: string;
-  ok: boolean;
-  items: GradeItem[];
-}
-
-export interface GradeReport {
-  passed: boolean;
-  matched: { reference: string; current: string }[];
-  topology_issues: string[];
-  devices: DeviceGrade[];
-  total: number;
-  correct: number;
-}
-
-export interface CheckResult {
-  report: GradeReport;
-  explanation: string;
-}
-
 /** A failed request, with the server's message. */
 export class ApiError extends Error {
   constructor(
@@ -95,19 +56,7 @@ export const api = {
   renameWorkspace: (id: string, name: string) =>
     request<Workspace>('PATCH', `/api/workspaces/${encodeURIComponent(id)}`, { name }),
   workspace: (id: string) => request<Workspace>('GET', `/api/workspaces/${encodeURIComponent(id)}`),
-  /** The topology document as it is now, including its answer key. */
-  document: (ws: string, topo: string) => request<unknown>('GET', `${topologyPath(ws, topo)}/document`),
-  answerKey: (ws: string, topo: string) => request<AnswerKey>('GET', `${topologyPath(ws, topo)}/answer-key`),
-  /** `reference` may be the JSON text; the server checks it is a topology. */
-  saveAnswerKey: (ws: string, topo: string, reference: unknown, explanation: string) =>
-    request<AnswerKey>('PUT', `${topologyPath(ws, topo)}/answer-key`, { reference, explanation }),
-  deleteAnswerKey: (ws: string, topo: string) => request<void>('DELETE', `${topologyPath(ws, topo)}/answer-key`),
-  check: (ws: string, topo: string) => request<CheckResult>('POST', `${topologyPath(ws, topo)}/check`),
 };
-
-function topologyPath(ws: string, topo: string): string {
-  return `/api/workspaces/${encodeURIComponent(ws)}/topologies/${encodeURIComponent(topo)}`;
-}
 
 /** Every workspace has one topology for now. */
 export const MAIN_TOPOLOGY = 'default';

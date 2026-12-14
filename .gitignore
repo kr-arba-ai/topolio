@@ -3,3 +3,9 @@ data/
 node_modules/
 web/dist/
 *.tsbuildinfo
+data.bak-*/
+*.db
+*.db-*
+*.sqlite
+.env
+.env.*

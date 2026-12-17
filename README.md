@@ -4,11 +4,25 @@
 
 > *A web-based network simulator. A Rust engine models routers, L2/L3 switches, firewalls, PCs and servers down to ARP, STP, OSPF and IPsec, and streams every packet over WebSocket to a React canvas where users configure devices through an IOS-style CLI.*
 
-<!-- 스크린샷: docs/screenshots/ 에 이미지를 넣고 아래 주석을 풀면 됩니다.
-![편집기 화면](docs/screenshots/editor.webp)
-![패킷 애니메이션과 이벤트 목록](docs/screenshots/packets.webp)
-![CLI 콘솔](docs/screenshots/cli.webp)
--->
+## 스크린샷
+
+로컬 데모 계정 `user1`에 `install_labs`로 실습을 설치해 찍은 화면입니다.
+
+**OSPF 실습과 패킷 캡처**
+
+<img src="docs/screenshots/ospf-capture.png" alt="R1·R2·R3 삼각형 OSPF 실습 토폴로지와 패킷 이벤트 목록에 쌓인 OSPF Hello" width="900">
+
+**GRE over IPsec 실습**
+
+<img src="docs/screenshots/gre-ipsec.png" alt="PC1-R1-ISP-R2-PC2로 이어진 GRE over IPsec + OSPF 실습 토폴로지와 실습 안내 메모" width="900">
+
+**작업공간**
+
+<img src="docs/screenshots/workspaces.png" alt="user1에 설치한 실습 27개가 들어 있는 작업공간 목록" width="900">
+
+**시작 화면**
+
+<img src="docs/screenshots/landing.png" alt="Topolio 시작 화면과 로그인" width="900">
 
 ## 한눈에 보기
 
